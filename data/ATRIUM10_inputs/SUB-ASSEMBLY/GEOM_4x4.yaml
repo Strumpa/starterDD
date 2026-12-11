@@ -19,7 +19,7 @@ ASSEMBLY_GEOMETRY:
     - ["ROD5", "ROD6", "ROD6", "ROD6"]
 
   Gd_rod_ids: ["ROD7"]
-  assembly_pitch: 1.295
+  assembly_pitch: 5.18    # 4 x pin_pitch (4 x 1.295)
   gap_wide: 0.0
   channel_box_thickness: 0.0
   corner_inner_radius_of_curvature: 0

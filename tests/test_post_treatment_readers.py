@@ -110,6 +110,12 @@ class TestPhysicsData:
         assert phys.REACTIONS_BY_MT[16].absorption_factor == -1
         assert phys.q_value("endfb8r1295", "U235", 18) == pytest.approx(194.077)
         assert phys.q_value("endfb8r1", "Gd155", 18) == 0.0
+        # MF3 value (MT458 at ~2 MeV), not the thermal MT458 ER of 196.535
+        assert phys.q_value("endfb8r1", "U238", 18) == pytest.approx(197.786)
+        assert phys.q_value("endfb8r1", "Pu239", 18) == pytest.approx(198.5785)
+        # every isotope the Serpent detectors can score has its Q-values
+        for iso, mts in phys.SERPENT_DETECTOR_MTS["endfb8r1"].items():
+            assert set(mts) <= set(phys.Q_VALUES["endfb8r1"][iso]), iso
         with pytest.raises(KeyError):
             phys.q_value("jeff33", "U235", 18)
 

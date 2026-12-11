@@ -1,10 +1,30 @@
-"""PostTreatment module - Helpers to assist in the post-treatment of Dragon Cases.
+"""PostTreatment module - post-treatment of Dragon cases and comparison with
+Serpent2.
+
+Readers and data:
 
 - :mod:`.pylcm`: LCM objects (ASCII parser, path access, HDF5 cache).
 - :mod:`.compo_reader`: statepoint-aware MULTICOMPO reader.
 - :mod:`.serpent_reader`: Serpent2 det0/res/input readers and detector
   manifests (including manifests inferred from legacy inputs).
 - :mod:`.physics_data`: reactions, Q-values, energy meshes, condensation.
+
+Comparison:
+
+- :mod:`.spec`: the compared observables, from which the DRAGON outputs and
+  the Serpent2 detectors are derived.
+- :mod:`.references`: registry of Serpent2 references, one per statepoint.
+- :mod:`.lattice_maps`: pin positions, multiplicities and 2D maps.
+- :mod:`.comparison`: keff, pin rates, macroscopic rates, spectra and their
+  normalisation.
+- :mod:`.plotting`: figures of the comparison objects (needs matplotlib).
+
+Legacy results:
+
+- :mod:`.reports`: files of the original GE14 analysis driver.
+- :mod:`.compo_repair`: repair of COMPOs with permuted parameter names.
+
+Whole studies (both codes, several cases): :mod:`starterDD.Workflow`.
 """
 
 from .pylcm import Pylcm, LcmChars, LcmH5

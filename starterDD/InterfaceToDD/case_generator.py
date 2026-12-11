@@ -555,7 +555,8 @@ class DragonCase:
             from ``$dragon_exec`` or ``$DRAGON_EXEC``.
         draglib_paths : dict or None
             ``{draglib_name: absolute_path}``.  If ``None``,
-            resolved from the ``$DRAGLIBS`` directory.
+            resolved from the directory given by ``$DRAGLIBS_DIR``,
+            ``$DRAGLIB_DIR`` or ``$DRAGLIBS`` (first one set).
         results_root : str
             Root directory for result storage.
         num_threads : int

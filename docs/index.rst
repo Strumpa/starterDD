@@ -19,7 +19,9 @@ It provides tools for:
 - **GeometryBuilder** — Geometry building with optional GLOW/SALOME integration
 - **DDModel** — Dragon model definition (assembly, fuel pin, water rod models)
 - **GeometryAnalysis** — TDT file parsing and geometry analysis
-- **InterfaceToDD** — Dragon module call generation (LIB, MAC)
+- **InterfaceToDD** — CLE-2000 case generation, Dragon execution, Serpent2 input export and execution
+- **PostTreatment** — COMPO and Serpent2 output readers, code-to-code comparison (keff, pin rates, spectra)
+- **Workflow** — Dragon / Serpent2 code-to-code studies over assemblies, schemes and statepoints
 
 The package works in two modes:
 

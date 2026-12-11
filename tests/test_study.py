@@ -216,6 +216,46 @@ def test_serpent_references_one_per_statepoint(study):
     assert rows["GE14_DOM/1L/HFP"]["serpent_results"] == "0/3"
 
 
+def test_resolve_serpent_references_per_statepoint(tmp_path, capsys):
+    """Matching runs are imported; statepoints without one (no entry, absent
+    file, no results) are reported and get a new input. Existing references
+    are kept, and results of a generated one are never replaced."""
+    from conftest import GE14_MINI_DIR
+    run = GE14_MINI_DIR / "GE14_DOM_00_endfb8r1.serp.gz"
+    no_results = tmp_path / "not_run.serp"
+    no_results.write_text("% input only\n")
+    imports = {"GE14_DOM": {"HFP_00": run, "HFP_40": tmp_path / "absent.serp",
+                            "HFP_80": no_results}}
+    report = _study(tmp_path / "a")
+    report.serpent_imports = imports
+    assert report.resolve_serpent_references(write_missing=False) == {
+        "GE14_DOM/HZP_00": "missing", "GE14_DOM/HFP_00": "imported",
+        "GE14_DOM/HFP_40": "missing", "GE14_DOM/HFP_80": "missing"}
+    out = capsys.readouterr().out
+    assert "3 of 4 statepoints have no Serpent2 reference to import" in out
+    assert "GE14_DOM/HZP_00: no entry" in out and "GE14_DOM/HFP_40: file not found" in out
+    assert "GE14_DOM/HFP_80: run without _det0.m / _res.m" in out
+
+    with pytest.warns(UserWarning, match="Serpent reference"):     # legacy run: partial coverage
+        # the selection is respected, then the rest is completed
+        st = _study(tmp_path / "b")
+        st.serpent_imports = imports
+        assert st.resolve_serpent_references(conditions="HZP") == {"GE14_DOM/HZP_00": "written"}
+        assert st.resolve_serpent_references() == {
+            "GE14_DOM/HZP_00": "kept", "GE14_DOM/HFP_00": "imported",
+            "GE14_DOM/HFP_40": "written", "GE14_DOM/HFP_80": "written"}
+    assert set(st.resolve_serpent_references().values()) == {"kept"}
+
+    # overwrite: an input not run yet gives way to the existing run, results do not
+    st.serpent_imports["GE14_DOM"].update(HZP_00=run, HFP_40=run)
+    ref = st.registry.find("GE14_DOM", "endfb8r1", "HFP_40")
+    for suffix in ("_det0.m", "_res.m"):
+        Path(str(ref.input_path) + suffix).write_text("")
+    res = st.resolve_serpent_references(overwrite=True)
+    assert res["GE14_DOM/HZP_00"] == "imported" and res["GE14_DOM/HFP_40"] == "kept"
+    assert st.registry.find("GE14_DOM", "endfb8r1", "HFP_40").meta["origin"] == "generated"
+
+
 def test_reaction_mts_of_isotopes_without_a_known_list(tmp_path, monkeypatch):
     """An isotope without a reaction list (U236 removed from the table for the
     test) is refused until the study gives its MTs (YAML 'serpent:
@@ -528,7 +568,8 @@ def test_ge14_study_needs_the_machine_paths(tmp_path):
 
 def test_ge14_study_input(tmp_path):
     """The committed GE14 2L PT 3x3 / IC 3x3_6x6 study: 3 lattices x HZP/HFP,
-    12 statepoints, spec outputs on 26 groups, references on SHEM295."""
+    12 statepoints. Tutorial settings: 2-group pin rates in both codes and
+    1/10 of the NSE Serpent2 statistics (the fine options are comments)."""
     st = CodeToCodeStudy.from_yaml(GE14_STUDY_YAML, variables={
         "STUDY_ROOT": str(tmp_path), **GE14_MACHINE_VARS})
     assert st.serpent_settings["acelib"] == "/machine/xs/endfb8r1_pynjoy2012_KERMA.xsdata"
@@ -544,12 +585,11 @@ def test_ge14_study_input(tmp_path):
         assert tf == ([600.0] if c.condition.name == "HZP" else [900.0])
         assert c.scheme.get_branch("coolant_temperature").values == [600.0]
         assert c.scheme.is_two_level_scheme()
-        assert [o.name for o in c.scheme.outputs] == [
-            "FUEL_1G", "PIN_2G", "PIN_26G", "FUEL_26G", "ALL_26G"]
+        assert [o.name for o in c.scheme.outputs] == ["FUEL_1G", "PIN_2G"]
         assert c.assembly.geometry.exists() and c.assembly.materials.exists()
-    assert st.reference_spec().names() == ["FUEL_1G", "PIN_2G", "PIN_295G", "FUEL_295G",
-                                           "ALL_295G"]
-    assert st.serpent_settings["neutrons_per_cycle"] == 2000000
+    assert st.reference_spec().names() == ["FUEL_1G", "PIN_2G"]
+    assert (st.serpent_settings["neutrons_per_cycle"], st.serpent_settings["active_cycles"],
+            st.serpent_settings["inactive_cycles"]) == (200000, 500, 100)
     assert set(st.serpent_imports) == {"GE14_DOM", "GE14_DOM-C", "GE14_VAN"}
     assert st.case("GE14_DOM-C", "2L_PT3x3_IC3x3_6x6", "HFP").scheme.get_step(
         "FLUXL2").tdt_file_id == "FLUXL2_wr_8_cross_submesh_extend_moder308"

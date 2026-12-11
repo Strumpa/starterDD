@@ -36,10 +36,18 @@ cases of one study at the same time. A completed case is skipped unless
 ``force=True`` or its inputs changed (``fingerprint``: resolved scheme hash,
 geometry and material file hashes, library, case name).
 
-The study writes Serpent2 inputs; it does not run Serpent2 (P6). Existing
-Serpent2 runs are registered with :meth:`CodeToCodeStudy.import_serpent_references`,
-existing DRAGON COMPOs with :meth:`CodeToCodeStudy.import_dragon_run` (no
-re-run; ``<case>/imported_<time>/``, ``origin: imported``).
+Serpent2 references come from three routes:
+
+- :meth:`CodeToCodeStudy.write_serpent_references` writes the inputs and
+  :meth:`CodeToCodeStudy.run_serpent` runs them (``sss2 -omp N``);
+- :meth:`CodeToCodeStudy.import_serpent_references` registers existing runs;
+- :meth:`CodeToCodeStudy.resolve_serpent_references` does both, statepoint by
+  statepoint: it imports the runs that exist, reports the missing ones and
+  writes their inputs.
+
+Existing DRAGON COMPOs are registered with
+:meth:`CodeToCodeStudy.import_dragon_run` (no re-run;
+``<case>/imported_<time>/``, ``origin: imported``).
 
 Post-processing (:meth:`CodeToCodeStudy.post_process`) writes ``post/study.h5``;
 figures are made from that file alone (:mod:`.study_figures`).
@@ -1152,6 +1160,56 @@ class CodeToCodeStudy:
         self.write_manifest()
         return out
 
+    def resolve_serpent_references(self, assemblies=None, conditions=None,
+                                   write_missing: bool = True, overwrite: bool = False,
+                                   link: bool = True, pin_resolver=None) -> Dict[str, str]:
+        """Give every selected statepoint a reference, each on its own:
+        import the matching run of the ``serpent: import:`` block when it is
+        there with its results, report the statepoints left without one, and
+        write a new input for those (*write_missing*; Serpent2 is not run).
+
+        Existing references are kept. *overwrite* replaces them by the
+        matching existing run, except generated ones that already have
+        results. Returns ``{"<assembly>/<sp>": status}``: ``imported``,
+        ``kept``, ``written`` (new input, to run) or ``missing``.
+        """
+        from ..PostTreatment.references import REFERENCE_FILE, SerpentReference
+        out: Dict[str, str] = {}
+        missing: Dict[str, str] = {}
+        for case in self._reference_cases(assemblies, conditions):
+            asm = case.assembly.name
+            for sp in case.statepoints:
+                key = f"{asm}/{sp.label}"
+                serp = self.serpent_imports.get(asm, {}).get(sp.label)
+                problem = _import_problem(serp)
+                folder = case.reference_folder(sp)
+                if (folder / REFERENCE_FILE).exists():
+                    ref = SerpentReference.open(folder)
+                    done = ref.meta.get("origin") == "generated" and ref.has_results
+                    if problem or not overwrite or done:
+                        out[key] = "kept"
+                        print(f"[study] reference {key}: exists ({ref.meta.get('origin')}, "
+                              f"{'has results' if ref.has_results else 'no results yet'}), kept")
+                        continue
+                if problem:
+                    out[key], missing[key] = "missing", problem
+                    continue
+                self.import_serpent_references({asm: {sp.label: serp}}, link=link,
+                                               overwrite=overwrite, pin_resolver=pin_resolver)
+                out[key] = "imported"
+        if missing:
+            print(f"[study] {len(missing)} of {len(out)} statepoints have no Serpent2 "
+                  "reference to import:")
+            for key, why in missing.items():
+                print(f"[study]     {key}: {why}")
+        if missing and write_missing:
+            print("[study] writing new Serpent2 inputs for them (to run with `run-serpent`):")
+            # existing references, the imported ones included, are kept
+            for ref in self.write_serpent_references(assemblies, conditions):
+                out[f"{ref.meta['assembly']}/{ref.meta['sp_label']}"] = "written"
+        self.write_manifest()
+        return out
+
     def run_serpent(self, num_threads: Optional[int] = None, dry_run: bool = False,
                     force: bool = False, assemblies=None, conditions=None,
                     statepoints: Optional[Sequence[str]] = None,
@@ -1620,6 +1678,21 @@ POST_STATUS_HINTS = {
     "reference not run yet": "these references are Serpent2 inputs written by `serpent` and "
                              "not run. To use existing runs instead: `import-serpent --force`.",
 }
+
+
+def _import_problem(serp: Optional[PathLike]) -> str:
+    """Why the Serpent2 run *serp* cannot be imported as a reference with
+    results (``""`` if it can)."""
+    from ..PostTreatment._io import strip_gz
+    if serp is None:
+        return "no entry in 'serpent: import:'"
+    src = Path(serp)
+    if not src.exists():
+        return f"file not found: {src}"
+    base = strip_gz(src.resolve())
+    absent = [suf for suf in ("_det0.m", "_res.m")
+              if not any(base.with_name(base.name + suf + gz).exists() for gz in ("", ".gz"))]
+    return f"run without {' / '.join(absent)}: {src}" if absent else ""
 
 
 def _status_key(status: str) -> str:

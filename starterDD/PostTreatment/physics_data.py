@@ -181,12 +181,35 @@ def unknown_reactions_message(library: str, isotopes: Sequence[str]) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 #: Recoverable energy per reaction, MeV. ``Q_VALUES[library][isotope][mt]``.
-#: ENDF/B-VIII.1 values are those used by the original GE14 analysis.
+#: Only used by the ``power_subset`` normalisation: DRAGON depletion takes its
+#: energies from the draglib (``H-FACTOR``), not from this table.
+#:
+#: ENDF/B-VIII.1: fission = MF1/MT458 ``ER`` (total less neutrinos), other
+#: reactions = MF3 ``QI``. U238 fission is the exception: MT458 gives
+#: ER = 196.535 for a thermal neutron, while MF3 has 197.786, the MT458 sum at
+#: about 2 MeV, where U238 fissions. The MF3 value is kept (also that of the
+#: original GE14 analysis). For the other isotopes MT458 and MF3 agree.
 Q_VALUES: Dict[str, Dict[str, Dict[int, float]]] = {
     "endfb8r1": {
+        "U234": {18: 191.84, 102: 5.2976, 16: -6.84486, 17: -12.6069},
         "U235": {18: 194.077, 102: 6.54443, 107: 0.0, 16: -5.298, 17: -12.141},
+        "U236": {18: 194.49, 102: 5.12589, 16: -6.54557, 17: -11.84318},
         "U238": {18: 197.786, 102: 4.80643, 103: 0.0, 107: 0.0, 16: -6.153,
                  17: -11.279},
+        "Np237": {18: 196.37, 102: 5.482, 16: -6.58, 17: -12.32},
+        "Np239": {18: 189.8192, 102: 5.06897, 16: -6.2152, 17: -11.7035},
+        "Pu238": {18: 200.3568, 102: 5.6466, 16: -7.00051, 17: -12.87758},
+        "Pu239": {18: 198.5785, 102: 6.53432, 16: -5.64631, 17: -12.64626},
+        "Pu240": {18: 199.47, 102: 5.24152, 16: -6.53353, 17: -12.1801},
+        "Pu241": {18: 201.9801, 102: 6.3008, 16: -5.24804, 17: -11.701},
+        "Pu242": {18: 202.778, 102: 5.0342, 16: -6.30972, 17: -11.5512},
+        "Am241": {18: 201.9601, 102: 5.53775, 16: -6.64721, 17: -12.59885},
+        "Am242m": {18: 205.7165, 102: 6.37, 16: -5.49045, 17: -12.1287},
+        "Am243": {18: 203.62, 102: 5.3629, 16: -6.36528, 17: -11.9044},
+        "Cm242": {18: 203.461, 102: 5.69294, 16: -6.96952, 17: -13.0628},
+        "Cm244": {18: 208.376, 102: 5.52026, 16: -6.80126, 17: -12.4942},
+        "Xe135": {102: 7.99039},
+        "Sm149": {102: 7.985},
         "Gd155": {102: 8.536},
         "Gd157": {102: 7.937},
     },

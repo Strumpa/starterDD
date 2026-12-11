@@ -10,6 +10,18 @@
 # 3 x (1 + 3) = 12 statepoints, each with its Serpent2 reference
 # (labels HZP_00, HFP_00, HFP_40, HFP_80).
 #
+# TUTORIAL SETTINGS (Part B of tutorials/code_to_code_study.py): this file is
+# kept light on purpose.
+#   - Both codes score 2-group per-pin rates only (spec / reference_spec:
+#     preset pin_rates -> FUEL_1G, PIN_2G).
+#   - Serpent2 runs 200k neutrons x 500 active / 100 inactive cycles.
+# The fine reference options are kept commented out next to the active ones:
+# per-pin rates and spectra (preset pin_rates_and_spectra, 26g in DRAGON,
+# SHEM295 in Serpent2) and the converged NSE statistics (2M x 5000 / 1000,
+# ten times the population and ten times the cycles). Swap the commented and
+# active blocks to reproduce the full GE14 reference study. Changing the
+# DRAGON spec changes the case fingerprints, so existing cases become 'stale'.
+#
 # Usage (see tutorials/code_to_code_study.py):
 #   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml vars     # check paths
 #   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml status
@@ -60,13 +72,19 @@ serpent:
   executable: null                    # null: ${SERPENT_EXEC} (site file...), $sss2, sss2 on PATH
   num_threads: null                   # sss2 -omp N of `run-serpent`; null: dragon num_threads
                                       # (--threads overrides)
-  settings:                           # S2_Settings attributes (as the NSE references)
+  settings:                           # S2_Settings attributes
     acelib: ${SERPENT_XS}/endfb8r1_pynjoy2012_KERMA.xsdata
     declib: ${SERPENT_XS}/endfb8r1.dec
     nfylib: ${SERPENT_XS}/endfb8r1.nfy
-    neutrons_per_cycle: 2000000
-    active_cycles: 5000
-    inactive_cycles: 1000
+    # Tutorial statistics: 1/10 of the NSE population and 1/10 of its cycles.
+    # Enough for 2-group pin rates; too few for converged 295g pin spectra.
+    neutrons_per_cycle: 200000
+    active_cycles: 500
+    inactive_cycles: 100
+    # Converged reference statistics, as the NSE references (fine scores):
+    # neutrons_per_cycle: 2000000
+    # active_cycles: 5000
+    # inactive_cycles: 1000
   # Partial reactions (MT) written per isotope in the detectors: only those
   # the ACE data has (Serpent lists them per nuclide). U234, U235, U236, U238,
   # Gd155, Gd157 are known (physics_data.SERPENT_DETECTOR_MTS); other isotopes
@@ -77,6 +95,8 @@ serpent:
   # re-running by `import-serpent` / study.import_serpent_references(). A
   # statepoint keeps the first reference it gets: after `serpent` (new inputs),
   # `import-serpent --force` replaces them by these runs, and vice versa.
+  # These are the converged fine runs (2M x 5000, 295g per pin); their 295g
+  # scores are condensed to the 2 groups of the tutorial spec.
   import:
     GE14_DOM:
       HZP_00: ${GE14_WORK}/GE14_DOM/Serpent/GE14_DOM_HZP_endfb8r1.serp
@@ -94,25 +114,42 @@ serpent:
       HFP_40: ${GE14_WORK}/GE14_VAN/Serpent/GE14_VAN_40_endfb8r1.serp
       HFP_80: ${GE14_WORK}/GE14_VAN/Serpent/GE14_VAN_80_endfb8r1.serp
 
-# DRAGON outputs of every case (replaces the schemes' CALCULATION_OUTPUTS):
-# FUEL_1G (fuel inventory; keff), PIN_2G, PIN_26G (per pin), FUEL_26G, ALL_26G.
+# DRAGON outputs of every case (replaces the schemes' CALCULATION_OUTPUTS).
+# Tutorial: preset pin_rates = FUEL_1G (fuel inventory; keff) and PIN_2G
+# (per-isotope rates per pin, 2 groups, plus the macroscopic fission and
+# nu-fission totals of the fission_source normalisation).
 # fuel_isotopes_inventory: isotopes whose fuel-averaged densities and 1-group
 # cross sections FUEL_1G keeps (zero densities in fresh fuel are edited too).
-# serpent_fine_pins (reference_spec): e.g. diagonal, to limit the Serpent
-# PIN_295G detectors to the symmetry axis (DRAGON still edits every pin).
 spec:
-  preset: pin_rates_and_spectra
+  preset: pin_rates
   isotopes: [U234, U235, U236, U238, Gd155, Gd157]
   fuel_isotopes_inventory: [U234, U235, U236, U238, Pu239, Pu240, Pu241, Pu242, Gd155, Gd157, Xe135, Sm149]
-  fine_mesh: 26g
+# Fine option (full GE14 reference study): per-pin rates and spectra on the
+# 26-group L2 mesh: FUEL_1G, PIN_2G, PIN_26G, FUEL_26G, ALL_26G. Needs the
+# fine reference_spec below and the converged Serpent2 statistics.
+# spec:
+#   preset: pin_rates_and_spectra
+#   isotopes: [U234, U235, U236, U238, Gd155, Gd157]
+#   fuel_isotopes_inventory: [U234, U235, U236, U238, Pu239, Pu240, Pu241, Pu242, Gd155, Gd157, Xe135, Sm149]
+#   fine_mesh: 26g
 
-# Serpent2 detectors: same observables on the SHEM295 mesh, so that the
-# references also serve 1L variants (295g refines 26g and 2g).
+# Serpent2 detectors. Tutorial: the same 2-group per-pin rates as DRAGON
+# (small _det0.m).
 reference_spec:
-  preset: pin_rates_and_spectra
+  preset: pin_rates
   isotopes: [U234, U235, U236, U238, Gd155, Gd157]
   fuel_isotopes_inventory: [U234, U235, U236, U238, Pu239, Pu240, Pu241, Pu242, Gd155, Gd157, Xe135, Sm149]
-  fine_mesh: 295g
+# Fine option: the same observables on the SHEM295 mesh, so that the
+# references also serve 1L variants (295g refines 26g and 2g). Per-isotope
+# 295g rates and flux on every pin give a ~16 MB _det0.m.
+# serpent_fine_pins: e.g. diagonal, to limit the Serpent PIN_295G detectors
+# to the symmetry axis (DRAGON still edits every pin).
+# reference_spec:
+#   preset: pin_rates_and_spectra
+#   isotopes: [U234, U235, U236, U238, Gd155, Gd157]
+#   fuel_isotopes_inventory: [U234, U235, U236, U238, Pu239, Pu240, Pu241, Pu242, Gd155, Gd157, Xe135, Sm149]
+#   fine_mesh: 295g
+#   # serpent_fine_pins: diagonal
 
 assemblies:
   GE14_DOM:
@@ -160,9 +197,11 @@ conditions:
     fuel_temperature: [900.0]
     coolant_temperature: [600.0]
 
-# normalisation: fission_source (sum of nu-fission over the assembly). The
-# imported NSE references have no 'void' responses, so they fall back to
-# power_subset (the legacy normalisation), reported in summary.csv / study.h5.
+# normalisation: fission_source (sum of nu-fission over the assembly, from
+# PIN_2G). The imported NSE references have no 'void' responses, so they fall
+# back to power_subset (the legacy normalisation), reported in summary.csv /
+# study.h5. The 'absorption' normalisation needs the ALL_{fine} observable,
+# i.e. the fine pin_rates_and_spectra option above.
 post_processing:
   normalisation: fission_source
   isotope_sets:

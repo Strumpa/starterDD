@@ -137,8 +137,9 @@ class DragonRunner:
         → ``$DRAGON_EXEC`` → error.
     draglib_paths : dict or None
         ``{draglib_file_name: absolute_path}``.
-        If ``None``, looks in ``$DRAGLIBS`` directory for files
-        matching the draglib names in the case.
+        Libraries not given here are searched by name (plain or
+        ``.gz``) in the directory given by the first variable set
+        among ``$DRAGLIBS_DIR``, ``$DRAGLIB_DIR``, ``$DRAGLIBS``.
     results_root : str
         Root directory for results.
     num_threads : int
@@ -219,8 +220,12 @@ class DragonRunner:
 
         Resolution order per library:
         1. Explicit ``draglib_paths`` dict.
-        2. ``$DRAGLIBS`` directory (search for matching filenames).
+        2. File of the same name in the directory given by the first
+           variable set among ``$DRAGLIBS_DIR``, ``$DRAGLIB_DIR``,
+           ``$DRAGLIBS``.
         3. Raise ``FileNotFoundError``.
+
+        A ``.gz`` file is accepted in both cases.
 
         Returns
         -------

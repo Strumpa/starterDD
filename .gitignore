@@ -4,6 +4,7 @@
 # Ignore specific directories
 *venv/
 docs/_build
+docs/dev_plans
 build
 # ignore .out files used to test the output of the test functions
 *.out

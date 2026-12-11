@@ -16,6 +16,15 @@ To enable GLOW geometry generation features:
 
    pip install -e ".[glow]"
 
+For the post-treatment and the code-to-code studies (HDF5 files, figures):
+
+.. code-block:: bash
+
+   pip install -e ".[post]"
+
+Machine paths (Dragon and Serpent2 executables, nuclear data) go into
+``~/.config/starterDD/site.yaml``; ``docs/site.example.yaml`` is the template.
+
 Quick Example
 -------------
 
@@ -34,8 +43,8 @@ Here is a minimal example of defining a CartesianAssemblyModel, numbering fuel m
    flux_tracking_option = "TISO"  # Tracking type for the assembly model
    # import macros : true
    include_macros = True
-   path_to_yaml_compositions = "../data/BWRProgressionProblems/GE14/inputs/material_compositions.yaml"
-   path_to_yaml_geometry = "../data/BWRProgressionProblems/GE14/inputs/GEOM_GE14_DOM.yaml"
+   path_to_yaml_compositions = "../data/BWRProgressionProblems/GE14_inputs/ASSEMBLY/material_compositions.yaml"
+   path_to_yaml_geometry = "../data/BWRProgressionProblems/GE14_inputs/ASSEMBLY/GEOM_GE14_DOM.yaml"
    path_to_tdt = "../../glow_data/tdt_data"
    tdt_file_name = "GE14_DOM_SSH_IC" #produced by glow.
 
@@ -64,6 +73,16 @@ Here is a minimal example of defining a CartesianAssemblyModel, numbering fuel m
    lib = LIB(BWR_assembly)
    output_path = lib.write_to_c2m("outputs", "BWR_LIB_definition")
 
+Code-to-code study
+------------------
+
+``tutorials/AT10_4x4_code_to_code.py`` compares Dragon with Serpent2 on a small
+lattice at three void fractions. Without options it only generates the inputs:
+
+.. code-block:: bash
+
+   python tutorials/AT10_4x4_code_to_code.py
+
 Building Documentation
 ----------------------
 
@@ -77,5 +96,6 @@ To rebuild this documentation locally:
 Then open ``_build/html/index.html`` in your browser or use one of the following commands:
 
 .. code-block:: bash
+
    python -m http.server --directory _build/html
    sphinx-autobuild . ./_build/html

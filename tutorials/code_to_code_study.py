@@ -20,6 +20,27 @@
 #           the Serpent2 references (see "Routing" below). With --run it runs
 #           DRAGON (needs $dragon_exec and the draglib, see the YAML
 #           'dragon:' block).
+#           Light tutorial settings (see "Part B scores and statistics"):
+#           2-group per-pin rates in both codes, Serpent2 at 1/10 of the
+#           converged NSE population and cycles.
+#
+# ---------------------------------------------------------------------------
+# Part B scores and statistics
+# ---------------------------------------------------------------------------
+# The study file requests, for the tutorial:
+#   spec / reference_spec: preset pin_rates -> FUEL_1G (inventory, keff) and
+#       PIN_2G (per-isotope 2-group rates per pin), in DRAGON and Serpent2.
+#   serpent settings: 200 000 neutrons x 500 active / 100 inactive cycles.
+# The fine reference options are left as comments in the study file, to show
+# how a full study is set up:
+#   spec: preset pin_rates_and_spectra, fine_mesh 26g (DRAGON: PIN_26G,
+#       FUEL_26G, ALL_26G spectra); reference_spec: the same on SHEM295
+#       (per-isotope 295g rates and flux on every pin, ~16 MB _det0.m;
+#       serpent_fine_pins: diagonal limits them to the symmetry axis);
+#   settings: 2 000 000 x 5000 / 1000, the converged NSE statistics.
+# Swap the commented and active blocks to run the full study. The imported
+# NSE runs ('serpent: import:') already are such fine references: their 295g
+# scores are condensed to 2 groups for the tutorial spec.
 #
 # ---------------------------------------------------------------------------
 # Routing: where things are looked up
@@ -52,6 +73,9 @@
 #              paths are the deck's 'set acelib/declib/nfylib' cards
 #              (${SERPENT_XS}); they are checked before each run.
 #              Imported references are never re-run.
+#    --serpent auto (default) chooses per statepoint: import the matching run
+#    if it exists with its results, else report it and write a new input
+#    (study.resolve_serpent_references()).
 #    A statepoint keeps the first reference it gets: switching route needs
 #    --force (e.g. `import-serpent --force` replaces written inputs by the
 #    existing runs). `status` shows each case's ref_origin ('imported' /
@@ -244,6 +268,15 @@ def part_b(out: Path, args):
         print(f"TDT folders not found for {missing} (check GE14_WORK with `vars`); part B skipped.")
         return
     sel = dict(assemblies=args.assembly, conditions=args.condition)
+    # Tutorial settings of the study file: 2-group pin rates in both codes and
+    # light Serpent2 statistics. The fine options (pin_rates_and_spectra on
+    # 26g / 295g, 2M x 5000 / 1000) are commented out in the study file.
+    s = study.serpent_settings
+    print(f"DRAGON outputs    : {study.spec.names() if study.spec else 'from the schemes'}\n"
+          f"Serpent2 detectors: {study.reference_spec().names()}\n"
+          f"Serpent2 statistics: {s.get('neutrons_per_cycle')} neutrons x "
+          f"{s.get('active_cycles')} active / {s.get('inactive_cycles')} inactive cycles\n"
+          "(fine reference options: commented blocks of the study file)")
     # The study folder: every step below reads and writes there only.
     study.print_status()
     cli = (f"python -m starterDD.Workflow {STUDY_YAML.relative_to(PROJECT_ROOT)} <command> "
@@ -260,13 +293,21 @@ def part_b(out: Path, args):
     # Serpent2 route (see "Routing" in the header): existing runs or new inputs.
     route = args.serpent
     if route == "auto":
-        existing = [f for sps in study.serpent_imports.values() for f in sps.values()
-                    if Path(f).exists()]
-        route = "import" if existing else "write"
-        print(f"\n--serpent auto -> '{route}': "
-              + (f"{len(existing)} existing Serpent2 runs of the 'serpent: import:' block found."
-                 if existing else "no existing run of the 'serpent: import:' block found."))
-    if route == "import":
+        title("B.3 Serpent2 references: existing runs, new inputs for the others")
+        print("Decided per statepoint: the matching run of the 'serpent: import:' block is\n"
+              "registered; statepoints without one are reported and get a new input.")
+        from starterDD.PostTreatment.physics_data import UnknownReactionsError
+        try:
+            refs = study.resolve_serpent_references(overwrite=args.force, **sel)
+        except UnknownReactionsError as exc:     # isotope without MT list: 'serpent: reaction_mts:'
+            print(f"Serpent2 inputs not written: {exc}")
+        else:
+            print("references:", {s: sum(v == s for v in refs.values())
+                                  for s in sorted(set(refs.values()))})
+            if "written" in refs.values():
+                print("\nSerpent2 dry run (executable, 'set acelib/declib/nfylib' paths):")
+                study.run_serpent(dry_run=True, num_threads=args.serpent_threads, **sel)
+    elif route == "import":
         title("B.3 Serpent2 references: registering EXISTING runs (no re-run)")
         print("A statepoint that already has a reference keeps it; --force replaces it\n"
               "(e.g. inputs written earlier by the 'write' route).")
@@ -335,7 +376,8 @@ if __name__ == "__main__":
     ap.add_argument("--serpent", choices=["auto", "import", "write", "none"], default="auto",
                     help="part B Serpent2 route: 'import' registers the existing runs of the "
                          "'serpent: import:' block, 'write' writes new inputs, 'auto' "
-                         "imports when those runs exist, else writes")
+                         "decides per statepoint: imports the matching run, reports the "
+                         "statepoints without one and writes their inputs")
     ap.add_argument("--import-serpent", action="store_true",
                     help="same as --serpent import")
     ap.add_argument("--run-serpent", action="store_true",
