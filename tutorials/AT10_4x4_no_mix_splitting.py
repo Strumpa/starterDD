@@ -12,6 +12,7 @@
 
 from pathlib import Path
 import os
+import sys
 
 try:
     from glow.support.types import GeometryType, PropertyType
@@ -41,11 +42,16 @@ AT10_INPUTS = PROJECT_ROOT / "data" / "ATRIUM10_inputs" / "SUB-ASSEMBLY"
 DRAGON_EXEC = os.environ.get('dragon_exec', 'path/to/dragon_executable')
 DRAGLIBS_PATH = Path(os.environ.get('DRAGLIB_DIR', "/path/to/draglibs"))
 
-# glow_data sits next to the starterDD project root
-GLOW_DATA = PROJECT_ROOT.parent / "glow_data"
-AT10_OUTPUT = GLOW_DATA / "starterDD_outputs" / "AT10_4x4" / "2L_scheme"
-run_dragon=True  # Set to False for a dry run (no Dragon execution)
-run_glow = False  # Set to True to call glow for geometry processing (if needed)
+RESULTS = PROJECT_ROOT / "tutorials" / "results"
+OUTPUT = RESULTS / "procedures" / "AT10_4x4_by_pin"
+OUTPUT.mkdir(parents=True, exist_ok=True)
+# Dry run by default: the inputs are generated but Dragon is not executed.
+# With --run, Dragon runs; it needs $dragon_exec and $DRAGLIB_DIR.
+run_dragon = "--run" in sys.argv
+run_glow = False  # Set to True to regenerate the TDT files (inside glow/SALOME only)
+# The TDT files (geometry read by Dragon) are in the repository. Regenerated
+# ones go to the output folder, the committed files are not overwritten.
+TDT_FILES = OUTPUT if run_glow else PROJECT_ROOT / "tutorials" / "glow_tdt_data" / "AT10_4x4" / "no_splitting"
 
 AT10_4x4_test_case = DragonCase(
         case_name="AT10_4x4_by_pin",
@@ -58,8 +64,8 @@ AT10_4x4_test_case = DragonCase(
             "GEOM": str(AT10_INPUTS / "GEOM_4x4.yaml"),
             "CALC_SCHEME": str(AT10_INPUTS / "CALC_SCHEME_2L_by_pin.yaml"),
         },
-        output_path=str(AT10_OUTPUT),
-        tdt_path=str(AT10_OUTPUT),
+        output_path=str(OUTPUT),
+        tdt_path=str(TDT_FILES),
     )
 AT10_4x4_test_case.set_fuel_material_temperatures({
     "24UOX": 900.0,
@@ -97,7 +103,7 @@ if not run_dragon:
          draglib_paths={
              "draglibendfb8r1SHEM295_v5p1": (DRAGLIBS_PATH / "draglibendfb8r1SHEM295_v5p1"),
          },
-         results_root=str(PROJECT_ROOT / "tutorials" / "results"),
+         results_root=str(RESULTS),
          dry_run=True,
     )
     print(f"Dry run directory: {dry_result.run_directory}")
@@ -113,7 +119,7 @@ if run_dragon:
         draglib_paths={
             "draglibendfb8r1SHEM295_v5p1": (DRAGLIBS_PATH / "draglibendfb8r1SHEM295_v5p1"),
         },
-        results_root=str(PROJECT_ROOT / "tutorials" / "results"),
+        results_root=str(RESULTS),
         num_threads=1,
     )
     print(f"Draglibs path used: {DRAGLIBS_PATH / 'draglibendfb8r1SHEM295_v5p1'}")

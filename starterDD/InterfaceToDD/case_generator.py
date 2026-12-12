@@ -47,6 +47,17 @@ except ImportError:
     GLOW_AVAILABLE = False
 
 
+def tdt_step_name(tdt_base_name, step):
+    """TDT name of a trackable step, without the tracking suffix (glow adds it)."""
+    return f"{tdt_base_name}_{step.tdt_file_id or step.name}_{step.spatial_method}"
+
+
+def tdt_step_filename(tdt_base_name, step):
+    """Name of the TDT file that a trackable step reads."""
+    return (f"{tdt_step_name(tdt_base_name, step)}_{step.tracking}"
+            + ("_MACRO" if step.export_macros else "") + ".dat")
+
+
 class DragonCase:
     """
     Centralised case generator for DRAGON5/CLE2000 calculations.
@@ -650,16 +661,7 @@ class DragonCase:
             # generating geometry for this particular calculation step.
             assembly.apply_mix_numbering_strategy(step.mix_numbering_strategy)
             
-            if step.tdt_file_id is not None:
-                tdt_file_name = (
-                    f"{self.tdt_base_name}_{step.tdt_file_id}"
-                    f"_{step.spatial_method}"
-            )
-            else:
-                tdt_file_name = (
-                    f"{self.tdt_base_name}_{step.name}"
-                    f"_{step.spatial_method}"
-                )
+            tdt_file_name = tdt_step_name(self.tdt_base_name, step)
 
             # 4a. Optionally build geometry with glow
             if self.call_glow:
@@ -684,9 +686,7 @@ class DragonCase:
             tdt_file_path = self.tdt_path
             tdt_full = os.path.join(
                 tdt_file_path,
-                f"{tdt_file_name}_{step.tracking}"
-                + ("_MACRO" if step.export_macros else "")
-                + ".dat",
+                tdt_step_filename(self.tdt_base_name, step),
             )
             if not os.path.isfile(tdt_full):
                 raise FileNotFoundError(

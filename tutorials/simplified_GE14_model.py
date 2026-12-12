@@ -3,11 +3,15 @@
 # R.Guasch
 # Date : 05/02/2026
 
-from starterDD.starterDD.MaterialProperties.material_mixture import MaterialMixture, Composition
-from starterDD.starterDD.MaterialProperties.material_mixture import parse_all_compositions_from_yaml
-from starterDD.starterDD.GeometryAnalysis.tdt_parser import read_material_mixture_indices_from_tdt_file
-from starterDD.starterDD.DDModel.DragonModel import CartesianAssemblyModel, FuelPinModel
-from starterDD.starterDD.DDModel.helpers import associate_material_to_rod_ID
+from pathlib import Path
+
+from starterDD.MaterialProperties.material_mixture import parse_all_compositions_from_yaml
+from starterDD.GeometryAnalysis.tdt_parser import read_material_mixture_indices_from_tdt_file
+from starterDD.DDModel.DragonModel import CartesianAssemblyModel, FuelPinModel
+from starterDD.DDModel.helpers import associate_material_to_rod_ID
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+GE14_INPUTS = PROJECT_ROOT / "data" / "BWRProgressionProblems" / "GE14_inputs" / "ASSEMBLY"
 
 # Goal : Create an assembly model and instantiate the Dragon Calculation Scheme builder
 # Model instantiation steps :
@@ -15,10 +19,10 @@ flux_tracking_option = "TISO"  # Tracking type for the assembly model
 flux_solution = "IC" 
 # import macros : true
 include_macros = True
-path_to_yaml_compositions = "../data/BWRProgressionProblems/GE14/inputs/material_compositions.yaml"
-path_to_yaml_geometry = "../data/BWRProgressionProblems/GE14/inputs/simplified_geometry.yaml"
-path_to_tdt = "../tests/reference_tdt_files/"
-tdt_file_name = "GE14_simplified_TISO_MACRO"
+path_to_yaml_compositions = str(GE14_INPUTS / "material_compositions.yaml")
+path_to_yaml_geometry = str(GE14_INPUTS / "simplified_geometry.yaml")
+path_to_tdt = str(PROJECT_ROOT / "tests" / "reference_tdt_files" / "GE14")
+tdt_file_name = "GE14_simplified"  # GE14_simplified_TISO_MACRO.dat
 
 # Step 1 : Recover material compositions from the yaml file
 
@@ -52,6 +56,6 @@ GE14_simple_assembly.set_material_compositions(compositions)
 GE14_simple_assembly.number_fuel_material_mixtures_by_material()
 
 # Step 5 : enforce material mixture indices read from the tdt file to be assigned to those from the Assembly model. This ensures that the material mixture indices in the assembly model match those in the tdt file, which is crucial for correctly associating cross-sectional data later on.
-GE14_simple_assembly.enforce_material_mixture_indices_from_tdt(material_mixtures_indices_dict)  
+GE14_simple_assembly.enforce_material_mixture_indices_from_tdt(material_mixtures_indices_dict)
 
-
+print(f"{len(material_mixtures_indices_dict)} material mixtures numbered as in the TDT file.")

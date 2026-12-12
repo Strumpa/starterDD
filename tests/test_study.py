@@ -132,6 +132,50 @@ def test_completed_cases_are_skipped_and_changed_inputs_are_stale(tmp_path):
     assert st2.case("GE14_DOM", "1L", "HZP").status == "stale"
 
 
+def test_changed_tdt_files_are_stale(tmp_path):
+    """A TDT file regenerated with another content makes its case stale."""
+    import shutil
+    tdt = tmp_path / "tdt"
+    shutil.copytree(GE14_TDT_DIR, tdt)
+    asm = dict(geometry=GE14_DOM_GEOMETRY_YAML, materials=GE14_COMPOSITIONS_YAML,
+               tdt_path=tdt, scheme=GE14_CALC_SCHEME_1L_YAML)
+
+    def case():                             # new study: file hashes are cached
+        return _study(tmp_path, assemblies={"GE14_DOM": asm}).case("GE14_DOM", "1L", "HZP")
+    case().study.generate(conditions="HZP")
+    rec = case().record
+    assert set(rec["tdt_sha256"]) == {"SSH", "FLUX"}
+    case().write_record({**rec, "status": "completed"})
+    assert case().status == "completed"
+
+    f = case().tdt_files["FLUX"]
+    original = f.read_text()
+    f.write_text(original + "* changed\n")
+    assert case().status == "stale" and case().tdt_changes() == ["FLUX"]
+    case().study.generate(conditions="HZP")          # regenerated with the new file
+    assert case().status == "generated" and case().tdt_changes() == []
+    f.unlink()
+    assert case().status == "generated"              # absent: nothing to compare
+    f.write_text(original)
+
+    # a completed case recorded without hashes stays valid and is not given any
+    old = {k: v for k, v in rec.items() if k != "tdt_sha256"}
+    case().write_record({**old, "status": "completed"})
+    assert case().status == "completed"
+    case().study.generate(conditions="HZP", force=True)
+    assert case().status == "completed" and "tdt_sha256" not in case().record
+
+
+def test_tdt_command_needs_no_code_path(tmp_path, capsys):
+    """`tdt` lists each file once and works without the nuclear data paths."""
+    assert main([str(GE14_STUDY_YAML), "tdt"]) == 0
+    out = capsys.readouterr().out
+    assert "9 of 9 TDT files present" in out and "MISSING" not in out
+    p = _write_yaml(tmp_path, STUDY_TEXT)
+    assert main([str(p), "tdt", "--set", f"TDT={tmp_path}"]) == 1
+    assert "MISSING" in capsys.readouterr().out
+
+
 def test_dry_run_keeps_stale_cases_that_have_a_result(tmp_path):
     """A stale case with a DRAGON result is not re-staged by a dry run (its
     record would lose the 'completed' status); a real run or force does."""
@@ -624,7 +668,7 @@ def test_ge14_study_input(tmp_path):
     1/10 of the converged Serpent2 statistics (the fine options are comments)."""
     st = CodeToCodeStudy.from_yaml(GE14_STUDY_YAML, variables={
         "STUDY_ROOT": str(tmp_path), **GE14_MACHINE_VARS})
-    assert st.serpent_settings["acelib"] == "/machine/xs/endfb8r1_pynjoy2012_KERMA.xsdata"
+    assert st.serpent_settings["acelib"] == "/machine/xs/endfb8r1.xsdata"
     assert list(st.assemblies) == ["GE14_DOM", "GE14_DOM-C", "GE14_VAN"]
     cases = st.cases()
     assert len(cases) == 6

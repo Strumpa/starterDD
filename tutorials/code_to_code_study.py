@@ -41,6 +41,7 @@
 #
 # The same steps from the shell, one case per cluster job:
 #   python -m starterDD.Workflow STUDY.yaml status
+#   python -m starterDD.Workflow STUDY.yaml tdt              # TDT files: present / missing
 #   python -m starterDD.Workflow STUDY.yaml run --dry-run
 #   python -m starterDD.Workflow STUDY.yaml run --assembly GE14_VAN --condition HFP --threads 10
 #   python -m starterDD.Workflow STUDY.yaml serpent          # write the Serpent2 inputs

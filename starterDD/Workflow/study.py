@@ -34,7 +34,8 @@ Each case writes **only its own** ``case.yaml``; ``study_manifest.yaml`` is an
 aggregate rewritten atomically, so several cluster jobs can run different
 cases of one study at the same time. A completed case is skipped unless
 ``force=True`` or its inputs changed (``fingerprint``: resolved scheme hash,
-geometry and material file hashes, library, case name).
+geometry and material file hashes, library, case name; and the TDT files,
+whose hashes are recorded apart).
 
 Serpent2 references come from three routes:
 
@@ -56,6 +57,7 @@ Command line (one case per cluster job)::
 
     python -m starterDD.Workflow STUDY.yaml status
     python -m starterDD.Workflow STUDY.yaml vars       # ${NAME} values and their source
+    python -m starterDD.Workflow STUDY.yaml tdt        # TDT files: present / missing
     python -m starterDD.Workflow STUDY.yaml run --assembly GE14_DOM --condition HFP --threads 10
     python -m starterDD.Workflow STUDY.yaml import-dragon --from RUNS.yaml    # or: existing COMPOs
     python -m starterDD.Workflow STUDY.yaml serpent           # write Serpent2 inputs
@@ -390,9 +392,33 @@ class StudyCase:
         rec = self.record
         if not rec:
             return "planned"
-        if rec.get("fingerprint") != self.fingerprint:
+        if rec.get("fingerprint") != self.fingerprint or self.tdt_changes(rec):
             return "stale"
         return rec.get("status", "planned")
+
+    # ── TDT files ──────────────────────────────────────────────────────────
+    @property
+    def tdt_files(self) -> Dict[str, Path]:
+        """``{step: TDT file it reads}`` (the files may not exist)."""
+        from ..InterfaceToDD.case_generator import tdt_step_filename
+        base = self.assembly.tdt_base_name or self.case_name
+        return {s.name: self.assembly.tdt_path / tdt_step_filename(base, s)
+                for s in self.scheme.get_trackable_steps()}
+
+    def tdt_hashes(self) -> Dict[str, str]:
+        """``{step: hash}`` of the TDT files that exist."""
+        return {step: self.study._file_hash(f) for step, f in self.tdt_files.items()
+                if f.exists()}
+
+    def tdt_changes(self, rec: Optional[dict] = None) -> List[str]:
+        """Steps whose TDT file differs from the one recorded in
+        ``case.yaml``. Records without hashes (cases generated before
+        2026-12-12, imported runs) and absent files are not compared."""
+        old = (self.record if rec is None else rec).get("tdt_sha256")
+        if not old:
+            return []
+        new = self.tdt_hashes()
+        return [step for step, h in old.items() if step in new and new[step] != h]
 
     @property
     def run_directory(self) -> Optional[Path]:
@@ -769,7 +795,7 @@ class CodeToCodeStudy:
     # ── construction from YAML ─────────────────────────────────────────────
     @classmethod
     def from_yaml(cls, path: PathLike, variables: Optional[Mapping[str, str]] = None,
-                  site: Union[PathLike, bool, None] = None,
+                  site: Union[PathLike, bool, None] = None, codes: bool = True,
                   **overrides) -> "CodeToCodeStudy":
         """Read a study file (see ``data/BWRProgressionProblems/GE14_inputs/
         STUDIES`` for an example).
@@ -784,9 +810,14 @@ class CodeToCodeStudy:
         sources sets ``dragon: executable`` when the file leaves it null.
         Relative paths are relative to the YAML file. *overrides* replace
         constructor arguments (e.g. ``root=``, ``num_threads=``).
+        ``codes=False`` leaves out the ``dragon:`` and ``serpent:`` sections
+        and the variables only they need, to inspect the cases on a machine
+        without the codes; such a study cannot run anything.
         """
         path = Path(path).resolve()
         raw = yaml.safe_load(path.read_text()) or {}
+        if not codes:
+            raw = {k: v for k, v in raw.items() if k not in ("dragon", "serpent", "requires")}
         table = resolve_study_variables(path, variables, site=site, raw=raw)
         err = _missing_variables_error(path, table, site)
         if err is not None:
@@ -1010,14 +1041,45 @@ class CodeToCodeStudy:
         dc.set_non_fuel_temperatures(structural_temperature=self.structural_temperature)
         return dc
 
+    def tdt_files(self, assemblies=None, variants=None, conditions=None) -> List[Dict[str, Any]]:
+        """The TDT files that the selected cases read, each one once:
+        ``{path, exists, used_by: ["<assembly>/<variant>:<step>", ...]}``."""
+        rows: Dict[Path, Dict[str, Any]] = {}
+        for case in self.cases(assemblies, variants, conditions):
+            for step, f in case.tdt_files.items():
+                row = rows.setdefault(f, {"path": f, "exists": f.exists(), "used_by": []})
+                user = f"{case.assembly.name}/{case.variant.name}:{step}"
+                if user not in row["used_by"]:          # conditions share the files
+                    row["used_by"].append(user)
+        return list(rows.values())
+
+    def print_tdt_files(self, assemblies=None, variants=None, conditions=None) -> bool:
+        """Print :meth:`tdt_files`; True if none is missing."""
+        rows = self.tdt_files(assemblies, variants, conditions)
+        folder = None
+        for r in rows:
+            if r["path"].parent != folder:
+                folder = r["path"].parent
+                print(folder)
+            print(f"  {'ok     ' if r['exists'] else 'MISSING'}  {r['path'].name}")
+            print(f"           {', '.join(r['used_by'])}")
+        n = sum(not r["exists"] for r in rows)
+        print(f"{len(rows) - n} of {len(rows)} TDT files present")
+        if n:
+            print("Missing files are generated with glow, in SALOME (DragonCase(call_glow=True)), "
+                  "and must have these names. If they are elsewhere, change 'tdt_path:'.")
+        return n == 0
+
     def _generate_case(self, case: StudyCase):
         case.directory.mkdir(parents=True, exist_ok=True)
+        rec = case.record
+        keep_status = case.status == "completed"
         dc = self.dragon_case(case)
         dc.generate_cle2000_procedures()
         case.scheme.to_yaml(case.directory / SCHEME_FILE,
                             header=f"study: {self.name}\ncase: {case.key}")
-        rec = case.record
-        keep_status = rec.get("status") == "completed" and rec.get("fingerprint") == case.fingerprint
+        if not keep_status:         # else the hashes are those of the completed run
+            rec["tdt_sha256"] = case.tdt_hashes()
         rec.update({
             "key": case.key, "assembly": case.assembly.name, "variant": case.variant.name,
             "condition": case.condition.name, "case_name": case.case_name,
@@ -1101,6 +1163,7 @@ class CodeToCodeStudy:
             rec.setdefault("runs", []).append(entry)
             rec["status"] = status
             if status == "completed":
+                rec["tdt_sha256"] = case.tdt_hashes()
                 rec["current_run"] = entry["run_directory"]
             case.write_record(rec)
             self.write_manifest()
@@ -1441,6 +1504,7 @@ class CodeToCodeStudy:
             "statepoints": [sp.to_dict() for sp in case.statepoints],
             "status": "completed", "origin": "imported", "current_run": folder.name,
         })
+        rec.pop("tdt_sha256", None)        # the TDT files of an imported run are not known
         rec.setdefault("runs", []).append({
             "timestamp": stamp, "run_directory": folder.name, "dry_run": False,
             "success": True, "imported_from": str(compo), "scheme_match": scheme_match,
@@ -2084,7 +2148,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="Generate / run the DRAGON cases of a code-to-code study, write its "
                     "Serpent2 references, post-process.")
     ap.add_argument("study_yaml")
-    ap.add_argument("command", choices=["status", "vars", "generate", "run", "serpent",
+    ap.add_argument("command", choices=["status", "vars", "tdt", "generate", "run", "serpent",
                                         "run-serpent", "import-serpent", "import-dragon",
                                         "check", "post", "figures", "manifest"])
     ap.add_argument("--assembly", action="append", help="repeat to select several")
@@ -2114,8 +2178,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         table = resolve_study_variables(a.study_yaml, variables, site=site)
         print_variables(table)
         return 1 if any(r["source"] == "missing" for r in table.values()) else 0
-    study = CodeToCodeStudy.from_yaml(a.study_yaml, variables=variables, site=site)
+    study = CodeToCodeStudy.from_yaml(a.study_yaml, variables=variables, site=site,
+                                      codes=a.command != "tdt")
     sel = dict(assemblies=a.assembly, variants=a.variant, conditions=a.condition)
+    if a.command == "tdt":
+        return 0 if study.print_tdt_files(**sel) else 1
     if a.command == "status":
         study.print_status()
     elif a.command == "generate":

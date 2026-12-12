@@ -6,6 +6,7 @@
 
 from pathlib import Path
 import os
+import sys
 
 try:
     from glow.support.types import GeometryType, PropertyType
@@ -26,12 +27,19 @@ except NameError:
     # Running inside glow/SALOME — CWD is /home/user/data/
     PROJECT_ROOT = Path("/home/user/data/starterDD")
 GE14_INPUTS = PROJECT_ROOT / "data" / "BWRProgressionProblems" / "GE14_inputs" / "ASSEMBLY"
-TDT_FILES = PROJECT_ROOT / "tests" / "reference_tdt_files" / "GE14"
 DRAGON_EXEC = os.environ.get('dragon_exec', None)
 DRAGLIBS_PATH = Path(os.environ.get('DRAGLIB_DIR', "/path/to/draglibs"))
 
-run_dragon = False  # Set to False for a dry run (no Dragon execution)
-run_glow = True  # Set to True to call glow for geometry processing (if needed)
+# Dry run by default: the inputs are generated but Dragon is not executed.
+# With --run, Dragon runs; it needs $dragon_exec and $DRAGLIB_DIR.
+run_dragon = "--run" in sys.argv
+run_glow = False  # Set to True to regenerate the TDT files (inside glow/SALOME only)
+RESULTS = PROJECT_ROOT / "tutorials" / "results"
+OUTPUT = RESULTS / "procedures" / "GE14_DOM_1L"
+OUTPUT.mkdir(parents=True, exist_ok=True)
+# The TDT files (geometry read by Dragon) are in the repository. Regenerated
+# ones go to the output folder, the committed files are not overwritten.
+TDT_FILES = OUTPUT if run_glow else PROJECT_ROOT / "tests" / "reference_tdt_files" / "GE14"
 
 GE14_DOM_test_case = DragonCase(
         case_name="GE14_DOM",
@@ -44,7 +52,7 @@ GE14_DOM_test_case = DragonCase(
             "GEOM": str(GE14_INPUTS / "GEOM_GE14_DOM.yaml"),
             "CALC_SCHEME": str(GE14_INPUTS / "CALC_SCHEME_1L.yaml"),
         },
-        output_path="outputs/GE14_DOM/1L_scheme",
+        output_path=str(OUTPUT),
         tdt_path=str(TDT_FILES),
     )
 
@@ -74,7 +82,7 @@ if not run_dragon:
          draglib_paths={
              "draglibendfb8r1SHEM295_v5p1": (DRAGLIBS_PATH / "draglibendfb8r1SHEM295_v5p1"),
          },
-         results_root=str(PROJECT_ROOT / "tutorials" / "results"),
+         results_root=str(RESULTS),
          dry_run=True,
     )
     print(f"Dry run directory: {dry_result.run_directory}")
@@ -86,11 +94,11 @@ if run_dragon:
          draglib_paths={
              "draglibendfb8r1SHEM295_v5p1": (DRAGLIBS_PATH / "draglibendfb8r1SHEM295_v5p1"),
          },
-         results_root=str(PROJECT_ROOT / "tutorials" / "results"),
+         results_root=str(RESULTS),
          num_threads=1,
      )
      print(f"Success: {run_result.success}")
-     print(f"keff:    {run_result.keff}")
+     print(f"keff:    {run_result.kinf}")
      print(f"Time:    {run_result.wall_time_seconds:.1f}s")
      print(f"Results: {run_result.run_directory}")
 

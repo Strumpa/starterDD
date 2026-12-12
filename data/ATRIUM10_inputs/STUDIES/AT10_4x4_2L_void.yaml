@@ -47,7 +47,8 @@ serpent:
   executable: null
   num_threads: null                   # null: dragon num_threads (--threads overrides)
   settings:
-    acelib: ${SERPENT_XS}/endfb8r1_pynjoy2012_KERMA.xsdata
+    # Example file names: use those of your own Serpent2 nuclear data.
+    acelib: ${SERPENT_XS}/endfb8r1.xsdata
     declib: ${SERPENT_XS}/endfb8r1.dec
     nfylib: ${SERPENT_XS}/endfb8r1.nfy
     # 2.5e7 active histories. Scaled from the GE14 VAN HZP run (1e10

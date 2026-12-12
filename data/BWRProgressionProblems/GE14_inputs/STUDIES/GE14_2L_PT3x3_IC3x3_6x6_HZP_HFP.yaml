@@ -39,7 +39,7 @@
 # set STUDY_ROOT in one of the places below.
 #
 # The TDT files are in the repository (tutorials/glow_tdt_data/GE14), so glow is
-# not needed.
+# not needed. `tdt` lists them.
 #
 # Machine paths are NOT in this file. ${NAME} values come from (highest
 # precedence first): --set NAME=value / variables={...}, the environment,
@@ -74,6 +74,7 @@ serpent:
   num_threads: null                   # sss2 -omp N of `run-serpent`; null: dragon num_threads
                                       # (--threads overrides)
   settings:                           # S2_Settings attributes
+    # Example file names: use those of your own Serpent2 nuclear data.
     acelib: ${SERPENT_XS}/endfb8r1.xsdata
     declib: ${SERPENT_XS}/endfb8r1.dec
     nfylib: ${SERPENT_XS}/endfb8r1.nfy
