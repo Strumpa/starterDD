@@ -57,10 +57,10 @@ Command line (one case per cluster job)::
     python -m starterDD.Workflow STUDY.yaml status
     python -m starterDD.Workflow STUDY.yaml vars       # ${NAME} values and their source
     python -m starterDD.Workflow STUDY.yaml run --assembly GE14_DOM --condition HFP --threads 10
-    python -m starterDD.Workflow STUDY.yaml import-dragon     # dragon: import: block
+    python -m starterDD.Workflow STUDY.yaml import-dragon --from RUNS.yaml    # or: existing COMPOs
     python -m starterDD.Workflow STUDY.yaml serpent           # write Serpent2 inputs
     python -m starterDD.Workflow STUDY.yaml run-serpent --assembly GE14_DOM --statepoint HFP_40 --threads 10
-    python -m starterDD.Workflow STUDY.yaml import-serpent    # or: existing Serpent2 runs
+    python -m starterDD.Workflow STUDY.yaml import-serpent --from RUNS.yaml   # or: existing Serpent2 runs
     python -m starterDD.Workflow STUDY.yaml post
     python -m starterDD.Workflow STUDY.yaml figures
 """
@@ -856,6 +856,42 @@ class CodeToCodeStudy:
                            for n, r in table.items()}
         return study
 
+    def load_imports(self, path: PathLike, variables: Optional[Mapping[str, str]] = None,
+                     site: Union[PathLike, bool, None] = None) -> None:
+        """Read the list of existing runs to import from its own file, so that
+        the study file does not depend on them (template:
+        ``docs/imports.example.yaml``)::
+
+            serpent:
+              GE14_DOM: {HFP_00: path/to/run.serp}
+            dragon:
+              GE14_DOM/<variant>/HFP: path/to/run_folder
+
+        ``${NAME}`` is resolved as in :meth:`from_yaml`; relative paths are
+        relative to the file. The lists replace those of the study file; a
+        section that is absent leaves the study's list unchanged.
+        """
+        path = Path(path).expanduser().resolve()
+        raw = yaml.safe_load(path.read_text()) or {}
+        unknown = set(raw) - {"serpent", "dragon", "variables", "requires"}
+        if unknown:
+            raise KeyError(f"{path.name}: unknown section(s) {sorted(unknown)}; "
+                           "known ['dragon', 'serpent'].")
+        table = resolve_study_variables(path, variables, site=site, raw=raw)
+        err = _missing_variables_error(path, table, site)
+        if err is not None:
+            raise err
+        allvars = {n: r["value"] for n, r in table.items()}
+
+        def p(value) -> Path:
+            return path.parent / Path(_expand(str(value), allvars)).expanduser()
+
+        if raw.get("serpent") is not None:
+            self.serpent_imports = {str(a): {str(lab): p(f) for lab, f in sps.items()}
+                                    for a, sps in raw["serpent"].items()}
+        if raw.get("dragon") is not None:
+            self.dragon_imports = {str(k): p(f) for k, f in raw["dragon"].items()}
+
     # ── paths, cached inputs ───────────────────────────────────────────────
     @property
     def directory(self) -> Path:
@@ -1135,10 +1171,16 @@ class CodeToCodeStudy:
                                   link: bool = True, overwrite: bool = False,
                                   pin_resolver=None) -> list:
         """Register existing Serpent2 runs (decision 8, no re-run):
-        ``{assembly: {statepoint label: .serp path}}``, default the
-        ``serpent: import:`` block of the study file."""
+        ``{assembly: {statepoint label: .serp path}}``, default the list read
+        by :meth:`load_imports` or the ``serpent: import:`` block of the study
+        file. Nothing is imported if a listed input does not exist."""
         from ..PostTreatment.references import REFERENCE_FILE, SerpentReference
         mapping = mapping if mapping is not None else self.serpent_imports
+        absent = [f"  {a}/{label}: {f}" for a, sps in mapping.items()
+                  for label, f in sps.items() if not Path(f).exists()]
+        if absent:
+            raise FileNotFoundError("Serpent2 runs to import not found (nothing imported):\n"
+                                    + "\n".join(absent))
         labels = {a: {sp.label for c in self.cases(assemblies=a) for sp in c.statepoints}
                   for a in self.assemblies}
         out = []
@@ -1673,10 +1715,11 @@ POST_STATUS_HINTS = {
                 "import an existing COMPO (`import-dragon`), or, if they were run under "
                 "another study root (e.g. by the tutorial), point to it with "
                 "--set STUDY_ROOT=<that root>.",
-    "no reference": "no Serpent2 reference for these statepoints: `import-serpent` registers "
-                    "existing runs (YAML 'serpent: import:'), `serpent` writes new inputs.",
+    "no reference": "no Serpent2 reference for these statepoints: `serpent` writes new inputs, "
+                    "`import-serpent --from FILE` registers existing runs.",
     "reference not run yet": "these references are Serpent2 inputs written by `serpent` and "
-                             "not run. To use existing runs instead: `import-serpent --force`.",
+                             "not run: `run-serpent`. To use existing runs instead: "
+                             "`import-serpent --force --from FILE`.",
 }
 
 
@@ -2058,7 +2101,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--site", default=None, metavar="PATH",
                     help=f"site file of machine paths (default ${SITE_ENV}, else "
                          f"{DEFAULT_SITE_FILE}); 'none' for no site file")
+    ap.add_argument("--from", dest="imports", default=None, metavar="FILE",
+                    help="import-serpent / import-dragon: file listing the existing runs "
+                         "(template docs/imports.example.yaml); default the study file's "
+                         "'import:' blocks")
     a = ap.parse_args(argv)
+    if a.imports and a.command not in ("import-serpent", "import-dragon"):
+        ap.error("--from is for import-serpent and import-dragon")
     variables = dict(s.split("=", 1) for s in a.set)
     site = False if a.site in ("none", "") else a.site
     if a.command == "vars":
@@ -2082,10 +2131,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 assemblies=a.assembly, conditions=a.condition,
                                 statepoints=a.statepoint)
         return 0 if res and all(v in ("completed", "dry_run", "skipped") for v in res.values()) else 1
-    elif a.command == "import-serpent":
-        study.import_serpent_references(overwrite=a.force)
-    elif a.command == "import-dragon":
-        study.import_dragon_runs(force=a.force)
+    elif a.command in ("import-serpent", "import-dragon"):
+        serpent = a.command == "import-serpent"
+        try:
+            if a.imports:
+                study.load_imports(a.imports, variables=variables, site=site)
+            if not (study.serpent_imports if serpent else study.dragon_imports):
+                print(f"No existing run listed: {a.command} --from FILE "
+                      "(template docs/imports.example.yaml).")
+                return 1
+            if serpent:
+                study.import_serpent_references(overwrite=a.force)
+            else:
+                study.import_dragon_runs(force=a.force)
+        except (FileNotFoundError, StudyVariableError) as exc:
+            print(exc)
+            return 1
     elif a.command == "figures":
         try:
             written = study.figures()

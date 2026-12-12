@@ -17,8 +17,8 @@
 #   - Serpent2 runs 200k neutrons x 500 active / 100 inactive cycles.
 # The fine reference options are kept commented out next to the active ones:
 # per-pin rates and spectra (preset pin_rates_and_spectra, 26g in DRAGON,
-# SHEM295 in Serpent2) and the converged NSE statistics (2M x 5000 / 1000,
-# ten times the population and ten times the cycles). Swap the commented and
+# SHEM295 in Serpent2) and converged statistics (2M x 5000 / 1000, ten
+# times the population and ten times the cycles). Swap the commented and
 # active blocks to reproduce the full GE14 reference study. Changing the
 # DRAGON spec changes the case fingerprints, so existing cases become 'stale'.
 #
@@ -28,16 +28,18 @@
 #   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml run --dry-run
 #   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml run \
 #          --assembly GE14_DOM --condition HFP --threads 10        # one case per job
-#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml import-serpent  # existing runs
-#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml serpent   # or new inputs,
+#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml serpent         # Serpent2 inputs
 #   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml run-serpent \
-#          --assembly GE14_DOM --statepoint HFP_40 --threads 10   # executed (one per job)
+#          --assembly GE14_DOM --statepoint HFP_40 --threads 10   # one per job
 #   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml post
 #   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml figures
 #
 # Every command works on the study folder <STUDY_ROOT>/<study name> (printed
-# by `status`). The tutorial uses its own STUDY_ROOT: continue a tutorial
-# study with --set STUDY_ROOT=<that root> on every command.
+# by `status`), the same one as the tutorial. To keep the results elsewhere,
+# set STUDY_ROOT in one of the places below.
+#
+# The TDT files are in the repository (tutorials/glow_tdt_data/GE14), so glow is
+# not needed.
 #
 # Machine paths are NOT in this file. ${NAME} values come from (highest
 # precedence first): --set NAME=value / variables={...}, the environment,
@@ -47,12 +49,11 @@
 # 'variables:' block below. Relative paths are relative to this file.
 
 requires:
-  GE14_WORK: "NSE GE14 work tree: GE14_<A>/tdt_files, GE14_<A>/Serpent"
   DRAGLIB_DIR: "folder holding draglibendfb8r1SHEM295_v5p1"
   SERPENT_XS: "Serpent2 endfb8r1 data (xsdata, dec, nfy)"
 
-variables:                  # portable values only (derived or relative)
-  STUDY_ROOT: ${GE14_WORK}/studies
+variables:                  # relative to this file; same folder as the tutorial
+  STUDY_ROOT: ../../../../tutorials/results/code_to_code_study/B_GE14_HZP_HFP
 
 study:
   name: GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP
@@ -68,20 +69,20 @@ dragon:
   structural_temperature: 600.0       # clad, channel box (K)
 
 serpent:
-  # references_root: ${GE14_WORK}/references   # default: <study>/references
+  # references_root: path/to/references   # default: <study>/references
   executable: null                    # null: ${SERPENT_EXEC} (site file...), $sss2, sss2 on PATH
   num_threads: null                   # sss2 -omp N of `run-serpent`; null: dragon num_threads
                                       # (--threads overrides)
   settings:                           # S2_Settings attributes
-    acelib: ${SERPENT_XS}/endfb8r1_pynjoy2012_KERMA.xsdata
+    acelib: ${SERPENT_XS}/endfb8r1.xsdata
     declib: ${SERPENT_XS}/endfb8r1.dec
     nfylib: ${SERPENT_XS}/endfb8r1.nfy
-    # Tutorial statistics: 1/10 of the NSE population and 1/10 of its cycles.
+    # Tutorial statistics: 1/10 of the converged population and cycles below.
     # Enough for 2-group pin rates; too few for converged 295g pin spectra.
     neutrons_per_cycle: 200000
     active_cycles: 500
     inactive_cycles: 100
-    # Converged reference statistics, as the NSE references (fine scores):
+    # Converged reference statistics (fine scores):
     # neutrons_per_cycle: 2000000
     # active_cycles: 5000
     # inactive_cycles: 1000
@@ -91,28 +92,8 @@ serpent:
   # (e.g. Pu for depletion) must be given here or added to that table, e.g.
   # reaction_mts:
   #   Pu239: [18, 102, 16, 17]
-  # Existing NSE runs (legacy detectors, legacy 295g grid), registered without
-  # re-running by `import-serpent` / study.import_serpent_references(). A
-  # statepoint keeps the first reference it gets: after `serpent` (new inputs),
-  # `import-serpent --force` replaces them by these runs, and vice versa.
-  # These are the converged fine runs (2M x 5000, 295g per pin); their 295g
-  # scores are condensed to the 2 groups of the tutorial spec.
-  import:
-    GE14_DOM:
-      HZP_00: ${GE14_WORK}/GE14_DOM/Serpent/GE14_DOM_HZP_endfb8r1.serp
-      HFP_00: ${GE14_WORK}/GE14_DOM/Serpent/GE14_DOM_00_endfb8r1.serp
-      HFP_40: ${GE14_WORK}/GE14_DOM/Serpent/GE14_DOM_40_endfb8r1.serp
-      HFP_80: ${GE14_WORK}/GE14_DOM/Serpent/GE14_DOM_80_endfb8r1.serp
-    GE14_DOM-C:
-      HZP_00: ${GE14_WORK}/GE14_DOM-C/Serpent/GE14_DOM-C_HZP_endfb8r1.serp
-      HFP_00: ${GE14_WORK}/GE14_DOM-C/Serpent/GE14_DOM-C_00_endfb8r1.serp
-      HFP_40: ${GE14_WORK}/GE14_DOM-C/Serpent/GE14_DOM-C_40_endfb8r1.serp
-      HFP_80: ${GE14_WORK}/GE14_DOM-C/Serpent/GE14_DOM-C_80_endfb8r1.serp
-    GE14_VAN:
-      HZP_00: ${GE14_WORK}/GE14_VAN/Serpent/GE14_VAN_HZP_endfb8r1.serp
-      HFP_00: ${GE14_WORK}/GE14_VAN/Serpent/GE14_VAN_00_endfb8r1.serp
-      HFP_40: ${GE14_WORK}/GE14_VAN/Serpent/GE14_VAN_40_endfb8r1.serp
-      HFP_80: ${GE14_WORK}/GE14_VAN/Serpent/GE14_VAN_80_endfb8r1.serp
+  # Serpent2 runs you already have are not listed here: see docs/imports.example.yaml
+  # and `import-serpent --from FILE`.
 
 # DRAGON outputs of every case (replaces the schemes' CALCULATION_OUTPUTS).
 # Tutorial: preset pin_rates = FUEL_1G (fuel inventory; keff) and PIN_2G
@@ -157,19 +138,19 @@ assemblies:
     geometry: ../ASSEMBLY/GEOM_GE14_DOM_DIAG.yaml
     materials: ../ASSEMBLY/material_compos_00.yaml
     scheme: schemes/CALC_SCHEME_2L_PT_3x3_IC_3x3_6x6_DOM.yaml
-    tdt_path: ${GE14_WORK}/GE14_DOM/tdt_files
+    tdt_path: ../../../../tutorials/glow_tdt_data/GE14/GE14_DOM
   GE14_DOM-C:
     case_name: GE14_DOM-C_DIAG
     geometry: ../ASSEMBLY/GEOM_GE14_DOM-C_DIAG.yaml
     materials: ../ASSEMBLY/material_compos_00.yaml
     scheme: schemes/CALC_SCHEME_2L_PT_3x3_IC_3x3_6x6_DOM-C.yaml
-    tdt_path: ${GE14_WORK}/GE14_DOM-C/tdt_files
+    tdt_path: ../../../../tutorials/glow_tdt_data/GE14/GE14_DOM-C
   GE14_VAN:
     case_name: GE14_VAN_DIAG
     geometry: ../ASSEMBLY/GEOM_GE14_VAN_DIAG.yaml
     materials: ../ASSEMBLY/material_compos_00.yaml
     scheme: schemes/CALC_SCHEME_2L_PT_3x3_IC_3x3_6x6_VAN.yaml
-    tdt_path: ${GE14_WORK}/GE14_VAN/tdt_files
+    tdt_path: ../../../../tutorials/glow_tdt_data/GE14/GE14_VAN
 
 # The base schemes already are the 2L PT 3x3 / IC 3x3_6x6 / MOC scheme of each
 # lattice. Other variants go here, e.g.
@@ -180,7 +161,7 @@ variants:
     description: "SSH PT/IC 3x3, L1 IC 3x3_6x6 (295g, SPH 26g), L2 MOC 26g"
 
 # Coolant isotopics: exact benchmark values (COOLANT entry of each file).
-# TCool = TMODE = 600 K in both conditions, as in the NSE runs.
+# TCool = TMODE = 600 K in both conditions.
 conditions:
   HZP:
     description: "Hot zero power: TFuel 600 K, 0 % void"
@@ -198,10 +179,10 @@ conditions:
     coolant_temperature: [600.0]
 
 # normalisation: fission_source (sum of nu-fission over the assembly, from
-# PIN_2G). The imported NSE references have no 'void' responses, so they fall
-# back to power_subset (the legacy normalisation), reported in summary.csv /
-# study.h5. The 'absorption' normalisation needs the ALL_{fine} observable,
-# i.e. the fine pin_rates_and_spectra option above.
+# PIN_2G). Imported references without 'void' responses (older detectors) fall
+# back to power_subset, reported in summary.csv / study.h5. The 'absorption'
+# normalisation needs the ALL_{fine} observable, i.e. the fine
+# pin_rates_and_spectra option above.
 post_processing:
   normalisation: fission_source
   isotope_sets:

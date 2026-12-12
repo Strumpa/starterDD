@@ -1,0 +1,21 @@
+# Existing Serpent2 and Dragon runs to use in a study instead of running them
+# again. Optional: a study writes and runs its own inputs without this file.
+#
+# Copy it, fill in your paths, then:
+#   python -m starterDD.Workflow STUDY.yaml import-serpent --from my_runs.local.yaml
+#   python -m starterDD.Workflow STUDY.yaml import-dragon  --from my_runs.local.yaml
+# Files named *.local.yaml are ignored by git. ${NAME} is resolved as in the
+# study files (site file, environment, --set). Relative paths are relative to
+# this file.
+#
+# A statepoint keeps the first reference it gets: add --force to replace inputs
+# written by `serpent`. Older detector names are supported: they are identified
+# from the content of the detector cards.
+
+serpent:                    # <assembly>: {<statepoint>: Serpent2 input}
+  GE14_DOM:                 # _det0.m and _res.m must be next to the input
+    HFP_00: ${MY_RUNS}/GE14_DOM_00.serp
+    HFP_40: ${MY_RUNS}/GE14_DOM_40.serp
+
+dragon:                     # <assembly>/<variant>/<condition>: run folder or COMPO
+  GE14_DOM/2L_PT3x3_IC3x3_6x6/HFP: ${MY_RUNS}/GE14_DOM_HFP

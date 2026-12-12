@@ -3,6 +3,7 @@
 # dry run, case records and the re-run policy, Serpent2 reference generation,
 # the manifest, and the committed GE14 HZP/HFP study input.
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -51,7 +52,7 @@ def study(tmp_path):
 def _no_site_file(monkeypatch):
     """Tests never see the machine's site file nor its path variables."""
     monkeypatch.setenv(SITE_ENV, "")
-    for name in ("GE14_WORK", "DRAGLIB_DIR", "SERPENT_XS", "DRAGON_EXEC", "STUDY_ROOT"):
+    for name in ("DRAGLIB_DIR", "SERPENT_XS", "DRAGON_EXEC", "STUDY_ROOT"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -554,26 +555,76 @@ def test_vars_command(tmp_path, capsys):
     assert main([str(p), "vars", "--set", "NOPE=x"]) == 0
 
 
-GE14_MACHINE_VARS = {"GE14_WORK": "/machine/GE14", "DRAGLIB_DIR": "/machine/draglibs",
-                     "SERPENT_XS": "/machine/xs"}
+def test_imports_file(tmp_path, capsys):
+    """Existing runs are listed in their own file, not in the study file."""
+    import shutil
+    from conftest import GE14_MINI_DIR
+    p = _write_yaml(tmp_path, STUDY_TEXT)
+    args = [str(p), "import-serpent"]
+    assert main(args) == 1 and "--from FILE" in capsys.readouterr().out      # nothing listed
+    asm, cond = (next(iter(yaml.safe_load(STUDY_TEXT)[k])) for k in ("assemblies", "conditions"))
+    study = CodeToCodeStudy.from_yaml(p)
+    label = study.cases(assemblies=asm, conditions=cond)[0].statepoints[0].label
+    runs = tmp_path / "lists" / "runs.local.yaml"
+    runs.parent.mkdir()
+    (tmp_path / "old").mkdir()
+    for f in GE14_MINI_DIR.glob("GE14_DOM_00_endfb8r1.serp*"):
+        shutil.copy(f, tmp_path / "old")
+    name = "GE14_DOM_00_endfb8r1.serp.gz"
+
+    runs.write_text(yaml.safe_dump({"serpent": {asm: {label: "../absent.serp"}}}))
+    assert main(args + ["--from", str(runs)]) == 1                  # reported, no traceback
+    assert "absent.serp" in capsys.readouterr().out
+    runs.write_text(yaml.safe_dump({"serpent": {asm: {label: "${OLD_RUNS}/" + name}}}))
+    assert main(args + ["--from", str(runs)]) == 1
+    assert "${OLD_RUNS}" in capsys.readouterr().out
+    assert main(args + ["--from", str(runs), "--set", "OLD_RUNS=../old"]) == 0
+    ref = study.registry.find(asm, study.library, label)
+    assert ref.meta["origin"] == "imported" and ref.has_results
+    with pytest.raises(SystemExit):
+        main([str(p), "status", "--from", str(runs)])
+
+    runs.write_text(yaml.safe_dump({"dragon": {"A/v/HFP": "../old"}}))
+    study.load_imports(runs)
+    assert study.dragon_imports["A/v/HFP"].resolve() == tmp_path / "old"
+    assert study.serpent_imports == {}                              # section absent: unchanged
+    runs.write_text("serpnt: {}\n")
+    with pytest.raises(KeyError, match="serpnt"):
+        study.load_imports(runs)
 
 
-def test_ge14_study_needs_the_machine_paths(tmp_path):
-    """The committed study holds no machine path: all three are reported."""
+GE14_MACHINE_VARS = {"DRAGLIB_DIR": "/machine/draglibs", "SERPENT_XS": "/machine/xs"}
+
+
+def test_ge14_study_needs_the_machine_paths():
+    """The committed study only needs the nuclear data; the TDT files and the
+    results folder are in the repository."""
     with pytest.raises(KeyError) as err:
-        CodeToCodeStudy.from_yaml(GE14_STUDY_YAML, variables={"STUDY_ROOT": str(tmp_path)})
-    for name in GE14_MACHINE_VARS:
-        assert "${" + name + "}" in err.value.args[0]
+        CodeToCodeStudy.from_yaml(GE14_STUDY_YAML)
+    assert set(re.findall(r"\$\{(\w+)\}  ", err.value.args[0])) == set(GE14_MACHINE_VARS)
+    st = CodeToCodeStudy.from_yaml(GE14_STUDY_YAML, variables=GE14_MACHINE_VARS)
+    repo = Path(__file__).resolve().parent.parent
+    assert st.root == repo / "tutorials/results/code_to_code_study/B_GE14_HZP_HFP"
+
+
+@pytest.mark.parametrize("assembly", ["GE14_DOM", "GE14_DOM-C", "GE14_VAN"])
+def test_ge14_study_generates_from_the_committed_tdts(tmp_path, assembly):
+    """Every TDT the study needs is committed and matches its scheme."""
+    st = CodeToCodeStudy.from_yaml(GE14_STUDY_YAML, variables={
+        "STUDY_ROOT": str(tmp_path), **GE14_MACHINE_VARS})
+    (case,) = st.generate(assemblies=assembly, conditions="HFP")
+    tdts = case.record["generated"]["tdt_files"]
+    assert set(tdts) == {"SSH", "FLUXL1", "FLUXL2"}
+    assert set(tdts.values()) == {f.name for f in case.assembly.tdt_path.glob("*.dat")}
 
 
 def test_ge14_study_input(tmp_path):
     """The committed GE14 2L PT 3x3 / IC 3x3_6x6 study: 3 lattices x HZP/HFP,
     12 statepoints. Tutorial settings: 2-group pin rates in both codes and
-    1/10 of the NSE Serpent2 statistics (the fine options are comments)."""
+    1/10 of the converged Serpent2 statistics (the fine options are comments)."""
     st = CodeToCodeStudy.from_yaml(GE14_STUDY_YAML, variables={
         "STUDY_ROOT": str(tmp_path), **GE14_MACHINE_VARS})
     assert st.serpent_settings["acelib"] == "/machine/xs/endfb8r1_pynjoy2012_KERMA.xsdata"
-    assert st.assemblies["GE14_VAN"].tdt_path == Path("/machine/GE14/GE14_VAN/tdt_files")
     assert list(st.assemblies) == ["GE14_DOM", "GE14_DOM-C", "GE14_VAN"]
     cases = st.cases()
     assert len(cases) == 6
@@ -590,6 +641,6 @@ def test_ge14_study_input(tmp_path):
     assert st.reference_spec().names() == ["FUEL_1G", "PIN_2G"]
     assert (st.serpent_settings["neutrons_per_cycle"], st.serpent_settings["active_cycles"],
             st.serpent_settings["inactive_cycles"]) == (200000, 500, 100)
-    assert set(st.serpent_imports) == {"GE14_DOM", "GE14_DOM-C", "GE14_VAN"}
+    assert not st.serpent_imports and not st.dragon_imports      # private runs: --from FILE
     assert st.case("GE14_DOM-C", "2L_PT3x3_IC3x3_6x6", "HFP").scheme.get_step(
         "FLUXL2").tdt_file_id == "FLUXL2_wr_8_cross_submesh_extend_moder308"

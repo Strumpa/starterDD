@@ -53,10 +53,10 @@ Examples are available in the tutorials/ folder
 - simple_4x4_minicore : simple CoreModel with 4x4 2D layout consisting of 3 different assembly types, defined by 3 axial layouts.
 - simple_AT10_1/2L_pincell_compo : single AT10 fuel pin example for Dragon COMPO generation with 1 or 2 levels schemes. 
 - AT10_4x4_mix_splitting, AT10_4x4_no_mix_splitting : 2 levels scheme on an AT10 4x4 sub-assembly, with and without a change of mix numbering between the levels.
-- simple_GE14_1L_scheme : GE14 DOM assembly from BWR Progression Problems [3], geometry built with glow. Despite its name it currently loads the 2 levels scheme (CALC_SCHEME_2L.yaml).
+- simple_GE14_1L_scheme : GE14 DOM assembly from BWR Progression Problems [3], geometry built with glow. Example 1L level flux scheme with IC self-shielding and MOC flux scheme on the fine energy mesh.
 - simplified_GE14_model : simplified GE14 model adapted from BWR Progression Problems [3]
 - AT10_4x4_code_to_code : small Dragon / Serpent2 study, AT10 4x4 sub-assembly at 0, 40 and 80 % void.
-- code_to_code_study : Dragon / Serpent2 study of the GE14 lattices, with new or existing runs.
+- code_to_code_study : Dragon / Serpent2 study of the GE14 lattices (DOM, DOM-C, VAN). Existing runs can be imported, see docs/imports.example.yaml.
 - post_treatment_code_to_code : post-treatment of existing Dragon and Serpent2 results.
 
 # References

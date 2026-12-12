@@ -26,6 +26,6 @@ variables:
   # Serpent2 executable (used by `run-serpent` when a study leaves
   # serpent: executable null; else $SERPENT_EXEC, $sss2, sss2 on the PATH).
   SERPENT_EXEC: /path/to/Serpent2/src/sss2
-  # Work tree of the NSE GE14 runs (GE14_<A>/tdt_files, GE14_<A>/Serpent),
-  # used by data/BWRProgressionProblems/GE14_inputs/STUDIES/*.yaml.
-  GE14_WORK: /path/to/NSE_paper/work/GE14
+  # Optional. Any other ${NAME} can be defined here, e.g. the folder of your own
+  # existing runs, used in an imports file (docs/imports.example.yaml):
+  # MY_RUNS: /path/to/existing/runs
