@@ -1,0 +1,97 @@
+# Code-to-code study: ATRIUM-10 4x4 sub-assembly, 0 / 40 / 80 % void
+# (tutorials/AT10_4x4_code_to_code.py).
+#
+# A small, complete DRAGON5 / Serpent2 comparison:
+#   DRAGON   1 case, 1 COMPO with 3 coolant density statepoints
+#   Serpent2 3 references, one per statepoint (HFP_00, HFP_40, HFP_80)
+# It checks that each statepoint of a multi-statepoint COMPO is compared with
+# its own Serpent2 run.
+#
+# Geometry: 16 fuel pins (2 with Gd), reflected, no channel box, no water gap.
+# The TDT files are committed (tutorials/glow_tdt_data), so glow is not needed.
+# They describe the full 4x4. Its lattice is symmetric about the main diagonal,
+# so mirrored pins share their mixtures: 10 unique pins.
+#
+# Usage:
+#   python -m starterDD.Workflow AT10_4x4_2L_void.yaml vars          # check paths
+#   python -m starterDD.Workflow AT10_4x4_2L_void.yaml run --threads 10
+#   python -m starterDD.Workflow AT10_4x4_2L_void.yaml serpent
+#   python -m starterDD.Workflow AT10_4x4_2L_void.yaml run-serpent --statepoint HFP_40 --threads 30
+#   python -m starterDD.Workflow AT10_4x4_2L_void.yaml post
+#   python -m starterDD.Workflow AT10_4x4_2L_void.yaml figures
+#
+# Machine paths come from the site file (template docs/site.example.yaml), the
+# environment or --set. DRAGON_EXEC and SERPENT_EXEC are read from there too.
+
+requires:
+  DRAGLIB_DIR: "folder holding draglibendfb8r1SHEM295_v5p1"
+  SERPENT_XS: "Serpent2 endfb8r1 data (xsdata, dec, nfy)"
+
+variables:                  # relative to this file
+  STUDY_ROOT: ../../../tutorials/results/AT10_4x4_code_to_code
+
+study:
+  name: AT10_4x4_2L_void
+  root: ${STUDY_ROOT}
+  library: endfb8r1
+
+dragon:
+  executable: null
+  draglib:
+    draglibendfb8r1SHEM295_v5p1: endfb8r1295
+  draglib_dir: ${DRAGLIB_DIR}
+  num_threads: 10
+  structural_temperature: 600.0
+
+serpent:
+  executable: null
+  num_threads: null                   # null: dragon num_threads (--threads overrides)
+  settings:
+    # Example file names: use those of your own Serpent2 nuclear data.
+    acelib: ${SERPENT_XS}/endfb8r1.xsdata
+    declib: ${SERPENT_XS}/endfb8r1.dec
+    nfylib: ${SERPENT_XS}/endfb8r1.nfy
+    # 2.5e7 active histories. Scaled from the GE14 VAN HZP run (1e10
+    # histories), this should give about 15 pcm on keff.
+    neutrons_per_cycle: 50000
+    active_cycles: 500
+    inactive_cycles: 100
+
+# Both codes: FUEL_1G (keff) and PIN_2G (2-group rates per pin). The ATRIUM-10
+# compositions have no U236.
+spec:
+  preset: pin_rates
+  isotopes: [U234, U235, U238, Gd155, Gd157]
+
+assemblies:
+  AT10_4x4:
+    case_name: AT10_4x4_by_pin        # x2m, _CPO_<case_name>, TDT prefix
+    geometry: ../SUB-ASSEMBLY/GEOM_4x4.yaml
+    materials: ../SUB-ASSEMBLY/material_compositions.yaml
+    scheme: ../SUB-ASSEMBLY/CALC_SCHEME_2L_by_pin.yaml
+    tdt_path: ../../../tutorials/glow_tdt_data/AT10_4x4/no_splitting
+
+variants:
+  2L_by_pin:
+    description: "SSH PT/IC, L1 IC 295g with SPH, L2 MOC 26g"
+
+# Coolant isotopics of the GE14 benchmark (BWR Progression Problems): the
+# ATRIUM-10 inputs only give one coolant composition. Both codes use the same
+# values, so this does not affect the comparison.
+conditions:
+  HFP:
+    description: "TFuel 900 K, TCool 600 K, 0 / 40 / 80 % void"
+    coolant:
+      "00": ../../BWRProgressionProblems/GE14_inputs/ASSEMBLY/material_compos_00.yaml
+      "40": ../../BWRProgressionProblems/GE14_inputs/ASSEMBLY/material_compos_40.yaml
+      "80": ../../BWRProgressionProblems/GE14_inputs/ASSEMBLY/material_compos_80.yaml
+    fuel_temperature: [900.0]
+    coolant_temperature: [600.0]
+
+post_processing:
+  normalisation: fission_source
+  isotope_sets:
+    - [U235]
+    - [U238]
+    - [Gd155, Gd157]
+    - [U235, U238, Gd155, Gd157]

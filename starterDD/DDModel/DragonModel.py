@@ -1812,6 +1812,10 @@ class CartesianAssemblyModel:
         Return a dictionary summarising the lattice for post-processing
         (Dragon5 vs Serpent2 comparison).
 
+        ``starterDD.PostTreatment.PinLattice`` is built from it and adds the
+        pin multiplicities and the DRAGON volume fractions of the
+        per-physical-pin convention; use that class for comparisons.
+
         Prerequisites
         -------------
         * ``analyze_lattice_description(build_pins=True)`` must have been
@@ -1831,9 +1835,10 @@ class CartesianAssemblyModel:
         ``"symmetry_type"``
             ``"anti-diagonal"``, ``"main-diagonal"``, or ``None``.
         ``"pin_idx_on_symmetry_axis"``
-            ``set[int]`` — ``pin_idx`` values on the symmetry axis
-            (symmetry factor = 1).  All other fuel ``pin_idx`` values
-            have symmetry factor = 2.  Empty when there is no symmetry.
+            ``set[int]`` — ``pin_idx`` values on the symmetry axis: one
+            physical pin each, cut in half by a diagonal (DIAG)
+            geometry.  Every other fuel ``pin_idx`` stands for two
+            mirrored pins.  Empty when there is no symmetry.
         ``"pin_idx_to_material_name"``
             ``dict[int, str]`` — ``pin_idx → base fuel material name``.
         ``"pin_idx_to_composition"``

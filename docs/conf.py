@@ -40,8 +40,9 @@ autodoc_default_options = {
 autodoc_typehints = 'description'
 autosummary_generate = True
 
-# Mock imports for optional dependencies that may not be installed
-autodoc_mock_imports = ['glow']
+# glow is not mocked: starterDD imports without it, while a mocked glow makes
+# every page fail (`from glow import *` gives no make_vector). The glow_builder
+# page is only filled when the docs are built where glow and SALOME work.
 
 # Templates path
 templates_path = ['_templates']

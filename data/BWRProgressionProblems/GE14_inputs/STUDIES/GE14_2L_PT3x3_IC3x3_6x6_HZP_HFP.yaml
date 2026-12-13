@@ -1,0 +1,193 @@
+# Code-to-code study: GE14 DOM, DOM-C and VAN, 2-level scheme
+#   SSH  : PT (USS), IC, 3x3 macro grouping
+#   L1   : IC, 3x3_6x6 macro grouping, 295 groups, SPH -> 26 groups
+#   L2   : MOC (TSPC), 26 groups
+# under
+#   HZP  : TFuel = 600 K, 0 % void
+#   HFP  : TFuel = 900 K, 0 / 40 / 80 % void
+#
+# 3 lattices x 1 variant x 2 conditions = 6 DRAGON cases (6 COMPOs),
+# 3 x (1 + 3) = 12 statepoints, each with its Serpent2 reference
+# (labels HZP_00, HFP_00, HFP_40, HFP_80).
+#
+# TUTORIAL SETTINGS (Part B of tutorials/code_to_code_study.py): this file is
+# kept light on purpose.
+#   - Both codes score 2-group per-pin rates only (spec / reference_spec:
+#     preset pin_rates -> FUEL_1G, PIN_2G).
+#   - Serpent2 runs 200k neutrons x 500 active / 100 inactive cycles.
+# The fine reference options are kept commented out next to the active ones:
+# per-pin rates and spectra (preset pin_rates_and_spectra, 26g in DRAGON,
+# SHEM295 in Serpent2) and converged statistics (2M x 5000 / 1000, ten
+# times the population and ten times the cycles). Swap the commented and
+# active blocks to reproduce the full GE14 reference study. Changing the
+# DRAGON spec changes the case fingerprints, so existing cases become 'stale'.
+#
+# Usage (see tutorials/code_to_code_study.py):
+#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml vars     # check paths
+#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml status
+#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml run --dry-run
+#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml run \
+#          --assembly GE14_DOM --condition HFP --threads 10        # one case per job
+#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml serpent         # Serpent2 inputs
+#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml run-serpent \
+#          --assembly GE14_DOM --statepoint HFP_40 --threads 10   # one per job
+#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml post
+#   python -m starterDD.Workflow GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.yaml figures
+#
+# Every command works on the study folder <STUDY_ROOT>/<study name> (printed
+# by `status`), the same one as the tutorial. To keep the results elsewhere,
+# set STUDY_ROOT in one of the places below.
+#
+# The TDT files are in the repository (tutorials/glow_tdt_data/GE14), so glow is
+# not needed. `tdt` lists them.
+#
+# Machine paths are NOT in this file. ${NAME} values come from (highest
+# precedence first): --set NAME=value / variables={...}, the environment,
+# GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP.local.yaml next to this file (git-ignored),
+# the site file of the machine ($STARTERDD_SITE, else
+# ~/.config/starterDD/site.yaml; template docs/site.example.yaml), then the
+# 'variables:' block below. Relative paths are relative to this file.
+
+requires:
+  DRAGLIB_DIR: "folder holding draglibendfb8r1SHEM295_v5p1"
+  SERPENT_XS: "Serpent2 endfb8r1 data (xsdata, dec, nfy)"
+
+variables:                  # relative to this file; same folder as the tutorial
+  STUDY_ROOT: ../../../../tutorials/results/code_to_code_study/B_GE14_HZP_HFP
+
+study:
+  name: GE14_2L_PT3x3_IC3x3_6x6_HZP_HFP
+  root: ${STUDY_ROOT}
+  library: endfb8r1
+
+dragon:
+  executable: null                    # null: ${DRAGON_EXEC} (site file...), $dragon_exec
+  draglib:
+    draglibendfb8r1SHEM295_v5p1: endfb8r1295
+  draglib_dir: ${DRAGLIB_DIR}
+  num_threads: 10
+  structural_temperature: 600.0       # clad, channel box (K)
+
+serpent:
+  # references_root: path/to/references   # default: <study>/references
+  executable: null                    # null: ${SERPENT_EXEC} (site file...), $sss2, sss2 on PATH
+  num_threads: null                   # sss2 -omp N of `run-serpent`; null: dragon num_threads
+                                      # (--threads overrides)
+  settings:                           # S2_Settings attributes
+    # Example file names: use those of your own Serpent2 nuclear data.
+    acelib: ${SERPENT_XS}/endfb8r1.xsdata
+    declib: ${SERPENT_XS}/endfb8r1.dec
+    nfylib: ${SERPENT_XS}/endfb8r1.nfy
+    # Tutorial statistics: 1/10 of the converged population and cycles below.
+    # Enough for 2-group pin rates; too few for converged 295g pin spectra.
+    neutrons_per_cycle: 200000
+    active_cycles: 500
+    inactive_cycles: 100
+    # Converged reference statistics (fine scores):
+    # neutrons_per_cycle: 2000000
+    # active_cycles: 5000
+    # inactive_cycles: 1000
+  # Partial reactions (MT) written per isotope in the detectors: only those
+  # the ACE data has (Serpent lists them per nuclide). U234, U235, U236, U238,
+  # Gd155, Gd157 are known (physics_data.SERPENT_DETECTOR_MTS); other isotopes
+  # (e.g. Pu for depletion) must be given here or added to that table, e.g.
+  # reaction_mts:
+  #   Pu239: [18, 102, 16, 17]
+  # Serpent2 runs you already have are not listed here: see docs/imports.example.yaml
+  # and `import-serpent --from FILE`.
+
+# DRAGON outputs of every case (replaces the schemes' CALCULATION_OUTPUTS).
+# Tutorial: preset pin_rates = FUEL_1G (fuel inventory; keff) and PIN_2G
+# (per-isotope rates per pin, 2 groups, plus the macroscopic fission and
+# nu-fission totals of the fission_source normalisation).
+# fuel_isotopes_inventory: isotopes whose fuel-averaged densities and 1-group
+# cross sections FUEL_1G keeps (zero densities in fresh fuel are edited too).
+spec:
+  preset: pin_rates
+  isotopes: [U234, U235, U236, U238, Gd155, Gd157]
+  fuel_isotopes_inventory: [U234, U235, U236, U238, Pu239, Pu240, Pu241, Pu242, Gd155, Gd157, Xe135, Sm149]
+# Fine option (full GE14 reference study): per-pin rates and spectra on the
+# 26-group L2 mesh: FUEL_1G, PIN_2G, PIN_26G, FUEL_26G, ALL_26G. Needs the
+# fine reference_spec below and the converged Serpent2 statistics.
+# spec:
+#   preset: pin_rates_and_spectra
+#   isotopes: [U234, U235, U236, U238, Gd155, Gd157]
+#   fuel_isotopes_inventory: [U234, U235, U236, U238, Pu239, Pu240, Pu241, Pu242, Gd155, Gd157, Xe135, Sm149]
+#   fine_mesh: 26g
+
+# Serpent2 detectors. Tutorial: the same 2-group per-pin rates as DRAGON
+# (small _det0.m).
+reference_spec:
+  preset: pin_rates
+  isotopes: [U234, U235, U236, U238, Gd155, Gd157]
+  fuel_isotopes_inventory: [U234, U235, U236, U238, Pu239, Pu240, Pu241, Pu242, Gd155, Gd157, Xe135, Sm149]
+# Fine option: the same observables on the SHEM295 mesh, so that the
+# references also serve 1L variants (295g refines 26g and 2g). Per-isotope
+# 295g rates and flux on every pin give a ~16 MB _det0.m.
+# serpent_fine_pins: e.g. diagonal, to limit the Serpent PIN_295G detectors
+# to the symmetry axis (DRAGON still edits every pin).
+# reference_spec:
+#   preset: pin_rates_and_spectra
+#   isotopes: [U234, U235, U236, U238, Gd155, Gd157]
+#   fuel_isotopes_inventory: [U234, U235, U236, U238, Pu239, Pu240, Pu241, Pu242, Gd155, Gd157, Xe135, Sm149]
+#   fine_mesh: 295g
+#   # serpent_fine_pins: diagonal
+
+assemblies:
+  GE14_DOM:
+    case_name: GE14_DOM_DIAG          # x2m, _CPO_<case_name>, TDT prefix
+    geometry: ../ASSEMBLY/GEOM_GE14_DOM_DIAG.yaml
+    materials: ../ASSEMBLY/material_compos_00.yaml
+    scheme: schemes/CALC_SCHEME_2L_PT_3x3_IC_3x3_6x6_DOM.yaml
+    tdt_path: ../../../../tutorials/glow_tdt_data/GE14/GE14_DOM
+  GE14_DOM-C:
+    case_name: GE14_DOM-C_DIAG
+    geometry: ../ASSEMBLY/GEOM_GE14_DOM-C_DIAG.yaml
+    materials: ../ASSEMBLY/material_compos_00.yaml
+    scheme: schemes/CALC_SCHEME_2L_PT_3x3_IC_3x3_6x6_DOM-C.yaml
+    tdt_path: ../../../../tutorials/glow_tdt_data/GE14/GE14_DOM-C
+  GE14_VAN:
+    case_name: GE14_VAN_DIAG
+    geometry: ../ASSEMBLY/GEOM_GE14_VAN_DIAG.yaml
+    materials: ../ASSEMBLY/material_compos_00.yaml
+    scheme: schemes/CALC_SCHEME_2L_PT_3x3_IC_3x3_6x6_VAN.yaml
+    tdt_path: ../../../../tutorials/glow_tdt_data/GE14/GE14_VAN
+
+# The base schemes already are the 2L PT 3x3 / IC 3x3_6x6 / MOC scheme of each
+# lattice. Other variants go here, e.g.
+#   2L_PT1x1_IC3x3_6x6:
+#     steps: {SSH: {tdt_file_id: SSH_1x1, macro_assignment: [[...]]}}
+variants:
+  2L_PT3x3_IC3x3_6x6:
+    description: "SSH PT/IC 3x3, L1 IC 3x3_6x6 (295g, SPH 26g), L2 MOC 26g"
+
+# Coolant isotopics: exact benchmark values (COOLANT entry of each file).
+# TCool = TMODE = 600 K in both conditions.
+conditions:
+  HZP:
+    description: "Hot zero power: TFuel 600 K, 0 % void"
+    coolant:
+      "00": ../ASSEMBLY/material_compos_00.yaml
+    fuel_temperature: [600.0]
+    coolant_temperature: [600.0]
+  HFP:
+    description: "Hot full power: TFuel 900 K, 0 / 40 / 80 % void"
+    coolant:
+      "00": ../ASSEMBLY/material_compos_00.yaml
+      "40": ../ASSEMBLY/material_compos_40.yaml
+      "80": ../ASSEMBLY/material_compos_80.yaml
+    fuel_temperature: [900.0]
+    coolant_temperature: [600.0]
+
+# normalisation: fission_source (sum of nu-fission over the assembly, from
+# PIN_2G). Imported references without 'void' responses (older detectors) fall
+# back to power_subset, reported in summary.csv / study.h5. The 'absorption'
+# normalisation needs the ALL_{fine} observable, i.e. the fine
+# pin_rates_and_spectra option above.
+post_processing:
+  normalisation: fission_source
+  isotope_sets:
+    - [U235]
+    - [U238]
+    - [Gd155, Gd157]
+    - [U235, U238, Gd155, Gd157]

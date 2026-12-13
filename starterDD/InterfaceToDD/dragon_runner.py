@@ -16,11 +16,14 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from ..DDModel.DragonCalculationScheme import EditionBetweenLevelsStep
+from ..DDModel.DragonCalculationScheme import EditionBetweenLevelsStep, DragonCalculationScheme
 
 import yaml
 
 log = logging.getLogger(__name__)
+
+#: Name of the resolved scheme archived in each run's ``inputs/``.
+RESOLVED_SCHEME_FILENAME = "CALC_SCHEME_resolved.yaml"
 
 
 # -------------------------------------------------------------------
@@ -45,7 +48,7 @@ class RunResult:
         Process return code (0 = ok).
     listing_path : str
         Path to the ``.result`` listing file.
-    keff : float or None
+    kinf : float or None
         Effective multiplication factor parsed from the listing,
         or ``None`` if not found.
     """
@@ -56,7 +59,7 @@ class RunResult:
     wall_time_seconds: float
     return_code: int
     listing_path: str
-    keff: Optional[float] = None
+    kinf: Optional[float] = None
 
 
 # -------------------------------------------------------------------
@@ -73,56 +76,32 @@ def _build_scheme_descriptor(scheme):
     * 1-level MOC:  ``RSE_IC_1L_MOC``
     * 2-level IC+MOC:  ``RSE_IC_2L_IC_MOC``
     * CP-based:  ``PT_CP_1L_CP``
+
+    Now implemented by ``DragonCalculationScheme.descriptor()``.
     """
-    ssh_steps = scheme.get_self_shielding_steps()
-    flux_steps = scheme.get_flux_steps()
-
-    # Self-shielding descriptor
-    if ssh_steps:
-        ssh = ssh_steps[0]
-        ssh_method = (ssh.self_shielding_method or "RSE").upper()
-        ssh_spatial = (ssh.spatial_method or "CP").upper()
-    else:
-        ssh_method = "UNK"
-        ssh_spatial = "UNK"
-
-    # Flux descriptor
-    n_levels = len(flux_steps) if flux_steps else 0
-    flux_methods = "_".join(
-        s.spatial_method.upper() for s in flux_steps
-    ) if flux_steps else "NONE"
-
-    # Statepoint count
-    n_sp = scheme.get_total_statepoints()
-    sp_tag = f"{n_sp}sp" if n_sp > 1 else ""
-
-    parts = [ssh_method, ssh_spatial, f"{n_levels}L", flux_methods]
-    if sp_tag:
-        parts.append(sp_tag)
-
-    return "_".join(parts)
+    return scheme.descriptor()
 
 
-def _parse_keff_from_listing(listing_path):
-    """Parse the last keff value from a Dragon listing file.
+def _parse_kinf_from_listing(listing_path):
+    """Parse the last kinf value from a Dragon listing file.
 
-    Looks for lines like ``keff= 1.08234`` (printed by the
+    Looks for lines like ``kinf= 1.08234`` (printed by the
     generated x2m procedures).
 
     Returns
     -------
     float or None
     """
-    keff = None
+    kinf = None
     try:
         with open(listing_path) as f:
             for line in f:
-                m = re.search(r'keff\s*=\s*([0-9]+\.[0-9]+(?:[eE][+-]?\d+)?)', line)
+                m = re.search(r'kinf\s*=\s*([0-9]+\.[0-9]+(?:[eE][+-]?\d+)?)', line)
                 if m:
-                    keff = float(m.group(1))
+                    kinf = float(m.group(1))
     except (OSError, ValueError):
         pass
-    return keff
+    return kinf
 
 
 def _check_normal_end(listing_path):
@@ -158,8 +137,9 @@ class DragonRunner:
         → ``$DRAGON_EXEC`` → error.
     draglib_paths : dict or None
         ``{draglib_file_name: absolute_path}``.
-        If ``None``, looks in ``$DRAGLIBS`` directory for files
-        matching the draglib names in the case.
+        Libraries not given here are searched by name (plain or
+        ``.gz``) in the directory given by the first variable set
+        among ``$DRAGLIBS_DIR``, ``$DRAGLIB_DIR``, ``$DRAGLIBS``.
     results_root : str
         Root directory for results.
     num_threads : int
@@ -167,6 +147,11 @@ class DragonRunner:
     create_latest_symlink : bool
         If ``True``, maintain a ``latest`` symlink pointing
         to the most recent run directory.
+    run_subdirs : list[str] or None
+        Folders between *results_root* and the timestamp. ``None``
+        (default) gives ``<case_name>/<scheme_descriptor>``; ``[]`` puts
+        the timestamped runs directly in *results_root* (used by the
+        study layer, which builds its own tree).
     """
 
     def __init__(
@@ -177,6 +162,7 @@ class DragonRunner:
         results_root="./results",
         num_threads=1,
         create_latest_symlink=True,
+        run_subdirs=None,
     ):
         self.case = dragon_case
         # Store raw arguments — resolution is deferred to run()
@@ -189,6 +175,7 @@ class DragonRunner:
         self.results_root = os.path.abspath(results_root)
         self.num_threads = num_threads
         self.create_latest_symlink = create_latest_symlink
+        self.run_subdirs = None if run_subdirs is None else [str(s) for s in run_subdirs]
 
         # Populated after generate_cle2000_procedures
         self._procedure_files = None
@@ -233,8 +220,12 @@ class DragonRunner:
 
         Resolution order per library:
         1. Explicit ``draglib_paths`` dict.
-        2. ``$DRAGLIBS`` directory (search for matching filenames).
+        2. File of the same name in the directory given by the first
+           variable set among ``$DRAGLIBS_DIR``, ``$DRAGLIB_DIR``,
+           ``$DRAGLIBS``.
         3. Raise ``FileNotFoundError``.
+
+        A ``.gz`` file is accepted in both cases.
 
         Returns
         -------
@@ -313,6 +304,9 @@ class DragonRunner:
                 └── <scheme_descriptor>/
                     └── <timestamp>/
 
+        or ``<results_root>/<run_subdirs...>/<timestamp>/`` when
+        *run_subdirs* was given.
+
         Parameters
         ----------
         timestamp : str
@@ -323,13 +317,11 @@ class DragonRunner:
         str
             Absolute path to the run directory.
         """
-        scheme_desc = self._get_scheme_descriptor()
-        run_dir = os.path.join(
-            self.results_root,
-            self.case.case_name,
-            scheme_desc,
-            timestamp,
-        )
+        if self.run_subdirs is None:
+            subdirs = [self.case.case_name, self._get_scheme_descriptor()]
+        else:
+            subdirs = self.run_subdirs
+        run_dir = os.path.join(self.results_root, *subdirs, timestamp)
         os.makedirs(run_dir, exist_ok=True)
         os.makedirs(
             os.path.join(run_dir, "inputs"), exist_ok=True
@@ -645,16 +637,27 @@ class DragonRunner:
         """Copy the original configuration YAML files into the
         run directory's ``inputs/`` sub-directory.
 
-        This provides a frozen snapshot of what was run.
+        This provides a frozen snapshot of what was run. The scheme actually
+        used is also written as ``inputs/CALC_SCHEME_resolved.yaml``
+        (:meth:`DragonCalculationScheme.to_yaml`, every parameter explicit),
+        including when the case was given a scheme object instead of a
+        file, so every run can be reproduced.
         """
         inputs_dir = os.path.join(run_dir, "inputs")
         for key, yaml_path in self.case.config_yamls.items():
-            src = os.path.abspath(yaml_path)
-            if os.path.isfile(src):
-                dst = os.path.join(
-                    inputs_dir, os.path.basename(src)
-                )
-                shutil.copy2(src, dst)
+            if not isinstance(yaml_path, DragonCalculationScheme):
+                src = os.path.abspath(yaml_path)
+                if os.path.isfile(src):
+                    dst = os.path.join(
+                        inputs_dir, os.path.basename(src)
+                    )
+                    shutil.copy2(src, dst)
+        scheme = self._scheme or getattr(self.case, "scheme", None)
+        if scheme is not None:
+            scheme.to_yaml(
+                os.path.join(inputs_dir, RESOLVED_SCHEME_FILENAME),
+                header=f"case: {self.case.case_name}",
+            )
 
     # -----------------------------------------------------------
     # Run manifest
@@ -684,6 +687,7 @@ class DragonRunner:
             "config_yamls": {
                 key: os.path.basename(path)
                 for key, path in self.case.config_yamls.items()
+                if not isinstance(path, DragonCalculationScheme)
             },
             "num_threads": self.num_threads,
             "execution": None,  # filled after run
@@ -756,6 +760,8 @@ class DragonRunner:
         return {
             "name": scheme.name,
             "descriptor": self._get_scheme_descriptor(),
+            "variant_tag": scheme.variant_tag,
+            "resolved_yaml": RESOLVED_SCHEME_FILENAME,
             "steps": steps_info,
             "branches": branches_info,
             "total_statepoints": scheme.get_total_statepoints(),
@@ -773,7 +779,7 @@ class DragonRunner:
             "wall_time_seconds": round(
                 run_result.wall_time_seconds, 2
             ),
-            "keff": run_result.keff,
+            "kinf": run_result.kinf,
         }
         with open(manifest_path, "w") as f:
             yaml.dump(
@@ -967,7 +973,7 @@ class DragonRunner:
                     wall_time_seconds=0.0,
                     return_code=0,
                     listing_path="",
-                    keff=None,
+                    kinf=None,
                 )
 
             # Copy executable into staging dir
@@ -1020,7 +1026,7 @@ class DragonRunner:
                 run_dir, result_filename
             )
             success = _check_normal_end(listing_final)
-            keff = _parse_keff_from_listing(listing_final)
+            kinf = _parse_kinf_from_listing(listing_final)
 
             result = RunResult(
                 success=success,
@@ -1029,7 +1035,7 @@ class DragonRunner:
                 wall_time_seconds=wall_time,
                 return_code=proc.returncode,
                 listing_path=listing_final,
-                keff=keff,
+                kinf=kinf,
             )
 
             # Update manifest with results

@@ -14,17 +14,19 @@ from .CLE2000 import (
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
-from .dragon_module_calls import LIB, EDI_COMPO, TRK, EDI_condensation, SPH_correction, MIXEQ
+from .dragon_module_calls import (
+    LIB, EDI_COMPO, TRK, EDI_condensation, SPH_correction, MIXEQ,
+    ASM, FLU, solution_keyword,
+)
 from ..DDModel.DragonCalculationScheme import (
     DragonCalculationScheme,
     BRANCH_TYPE_TO_PARA_NAME,
+    coolant_density_array,
+    coolant_density_var,
 )
 from ..DDModel.helpers import associate_material_to_rod_ID
 from ..MaterialProperties.material_mixture import (
     parse_all_compositions_from_yaml,
-)
-from ..MaterialProperties.water_properties import (
-    compute_water_iso_densities_at_densities
 )
 from ..GeometryAnalysis.tdt_parser import (
     read_material_mixture_indices_from_tdt_file,
@@ -43,6 +45,17 @@ try:
     
 except ImportError:
     GLOW_AVAILABLE = False
+
+
+def tdt_step_name(tdt_base_name, step):
+    """TDT name of a trackable step, without the tracking suffix (glow adds it)."""
+    return f"{tdt_base_name}_{step.tdt_file_id or step.name}_{step.spatial_method}"
+
+
+def tdt_step_filename(tdt_base_name, step):
+    """Name of the TDT file that a trackable step reads."""
+    return (f"{tdt_step_name(tdt_base_name, step)}_{step.tracking}"
+            + ("_MACRO" if step.export_macros else "") + ".dat")
 
 
 class DragonCase:
@@ -130,7 +143,7 @@ class DragonCase:
         # Config yamls — resolve each value
         self.config_yamls = {
             key: str(Path(val).resolve())
-            if not os.path.isabs(val)
+            if not isinstance(val, DragonCalculationScheme) and not os.path.isabs(val)
             else val
             for key, val in config_yamls.items()
         }
@@ -169,6 +182,11 @@ class DragonCase:
                     f"Missing key '{key}' in config_yamls. "
                     f"Expected keys: {expected}"
                 )
+            else:
+                if not(isinstance(self.config_yamls[key], str) or isinstance(self.config_yamls[key], DragonCalculationScheme)):
+                    raise ValueError(
+                        f"Key '{key}' must point to a string or a DragonCalculationScheme object."
+                    )
         self.mats_yaml = self.config_yamls["MATS"]
         self.geom_yaml = self.config_yamls["GEOM"]
         self.calc_scheme_yaml = self.config_yamls[
@@ -375,6 +393,86 @@ class DragonCase:
 
         return mixeq_procedures
 
+    # -----------------------------------------------------------
+    # Coolant-density statepoints (shared by the 1L / 2L builders)
+    # -----------------------------------------------------------
+
+    @staticmethod
+    def _declare_coolant_density_vars(proc, density_branch):
+        """REAL variables ``N_<iso>`` holding the current coolant isotopics."""
+        for iso in density_branch.composition_isotopes():
+            proc.add_variable(coolant_density_var(iso), "REAL")
+
+    @staticmethod
+    def _coolant_density_utl_block(proc, density_branch):
+        """``UTL:`` arrays ``N_<iso>_arr``, one value per statepoint, from
+        the branch compositions (exact benchmark isotopics when given,
+        otherwise pure H2O from the mass density)."""
+        comps = density_branch.coolant_compositions()
+        proc.add_variable("n_dens", "INTEGER", len(comps))
+        block = "PARAMS := UTL: PARAMS ::\n"
+        for iso in density_branch.composition_isotopes():
+            vals = [f"{c[iso]:.10E}" for c in comps]
+            rows = "\n".join("            " + " ".join(vals[i:i + 3])
+                             for i in range(0, len(vals), 3))
+            block += (f"    CREA\n"
+                      f"        {coolant_density_array(iso)} <<n_dens>> =\n"
+                      f"{rows}\n")
+        return block + ";\n"
+
+    @staticmethod
+    def _coolant_density_grep_lines(density_branch, indent):
+        """``GREP:`` lines loading the current statepoint's isotopics."""
+        return [
+            wrap_cle2000_line(
+                f"{indent}    GREP: PARAMS :: "
+                f"GETVAL '{coolant_density_array(iso)}' "
+                f"<<{density_branch.counter_var}>> "
+                f">>{coolant_density_var(iso)}<< ;"
+            )
+            for iso in density_branch.composition_isotopes()
+        ]
+
+    @staticmethod
+    def _coolant_density_mix_args(density_branch):
+        """Extra MIX procedure arguments, in the LIB parameter order."""
+        if not density_branch:
+            return ""
+        return " " + " ".join(f"<<{coolant_density_var(iso)}>>"
+                              for iso in density_branch.composition_isotopes())
+
+    @staticmethod
+    def _check_supported_mixeq_transitions(scheme):
+        """Reject numbering-strategy transitions the x2m builders cannot
+        handle, before any file is generated.
+
+        In 2-level schemes, only a MIXEQ between the first and second
+        flux levels is supported: the self-shielding step and the first
+        flux level must share the same ``mix_numbering_strategy``.  An
+        SSH → L1 MIXEQ would write its output into the same library name
+        as the L1 → coarse EDI condensation (``LIBEQL1``) and the
+        corresponding L1 → L2 correspondence table has not been validated.
+
+        Raises
+        ------
+        NotImplementedError
+            If a 2-level scheme changes strategy between SSH and L1.
+        """
+        if not scheme.is_two_level_scheme():
+            return
+        ssh_step = scheme.get_self_shielding_steps()[0]
+        l1_step = scheme.get_flux_steps()[0]
+        if ssh_step.mix_numbering_strategy != l1_step.mix_numbering_strategy:
+            raise NotImplementedError(
+                f"2-level scheme '{scheme.name}': the self-shielding step "
+                f"'{ssh_step.name}' ({ssh_step.mix_numbering_strategy}) and "
+                f"the first flux level '{l1_step.name}' "
+                f"({l1_step.mix_numbering_strategy}) use different "
+                f"mix_numbering_strategy values. Only SSH and L1 sharing "
+                f"the same strategy is supported, with a MIXEQ between "
+                f"the L1 and L2 flux levels only."
+            )
+
     def _validate_mixeq_generation(self, scheme, assembly):
         """
         Validate that MIXEQ generation prerequisites are met.
@@ -454,6 +552,7 @@ class DragonCase:
         num_threads=1,
         create_latest_symlink=True,
         dry_run=False,
+        run_subdirs=None,
     ):
         """Generate CLE2000 procedures and execute the Dragon case.
 
@@ -467,7 +566,8 @@ class DragonCase:
             from ``$dragon_exec`` or ``$DRAGON_EXEC``.
         draglib_paths : dict or None
             ``{draglib_name: absolute_path}``.  If ``None``,
-            resolved from the ``$DRAGLIBS`` directory.
+            resolved from the directory given by ``$DRAGLIBS_DIR``,
+            ``$DRAGLIB_DIR`` or ``$DRAGLIBS`` (first one set).
         results_root : str
             Root directory for result storage.
         num_threads : int
@@ -477,6 +577,9 @@ class DragonCase:
         dry_run : bool
             If ``True``, stage inputs and write manifest but
             do not execute Dragon.
+        run_subdirs : list[str] or None
+            Folders between *results_root* and the timestamp (see
+            ``DragonRunner``). ``None``: ``<case_name>/<descriptor>``.
 
         Returns
         -------
@@ -494,6 +597,7 @@ class DragonCase:
             results_root=results_root,
             num_threads=num_threads,
             create_latest_symlink=create_latest_symlink,
+            run_subdirs=run_subdirs,
         )
         return runner.run(dry_run=dry_run)
 
@@ -515,10 +619,17 @@ class DragonCase:
             self.draglib_name_to_alias.values()
         )[0]
         # 1. Load scheme
-        scheme = DragonCalculationScheme.from_yaml(
-            self.calc_scheme_yaml
-        )
+        if isinstance(self.calc_scheme_yaml, str):
+            scheme = DragonCalculationScheme.from_yaml(
+                self.calc_scheme_yaml
+            )
+        else:
+            scheme = self.calc_scheme_yaml
         self.scheme = scheme
+        # Selective outputs must match branch values, otherwise their
+        # CLE2000 guard never fires and they are silently missing.
+        scheme.validate()
+        self._check_supported_mixeq_transitions(scheme)
 
         # 2. Build assembly model
         assembly, compositions = self._build_assembly_model()
@@ -550,16 +661,7 @@ class DragonCase:
             # generating geometry for this particular calculation step.
             assembly.apply_mix_numbering_strategy(step.mix_numbering_strategy)
             
-            if step.tdt_file_id is not None:
-                tdt_file_name = (
-                    f"{self.tdt_base_name}_{step.tdt_file_id}"
-                    f"_{step.spatial_method}"
-            )
-            else:
-                tdt_file_name = (
-                    f"{self.tdt_base_name}_{step.name}"
-                    f"_{step.spatial_method}"
-                )
+            tdt_file_name = tdt_step_name(self.tdt_base_name, step)
 
             # 4a. Optionally build geometry with glow
             if self.call_glow:
@@ -584,9 +686,7 @@ class DragonCase:
             tdt_file_path = self.tdt_path
             tdt_full = os.path.join(
                 tdt_file_path,
-                f"{tdt_file_name}_{step.tracking}"
-                + ("_MACRO" if step.export_macros else "")
-                + ".dat",
+                tdt_step_filename(self.tdt_base_name, step),
             )
             if not os.path.isfile(tdt_full):
                 raise FileNotFoundError(
@@ -670,6 +770,9 @@ class DragonCase:
 
                 lib = LIB(assembly, density_branch=has_density, ssh_calculation_step=ssh_step)
                 lib.set_varying_density_materials(materials_with_varying_density)
+                if has_density:
+                    lib.set_coolant_branch_isotopes(
+                        scheme.get_branch("coolant_density").composition_isotopes())
                 mix_path = lib.write_to_c2m(
                     self.output_path, mix_proc_name,
                 )
@@ -708,9 +811,12 @@ class DragonCase:
         # ----- EDIR.c2m (EDI/COMPO) -----
         edir_proc_name = f"EDIR"
         if scheme.has_branches():
+            # Loop order, the order in which the main x2m passes the
+            # statepoint values: EDIR.c2m reads them positionally, so both
+            # sides must use this same list (the YAML order may differ).
             edi_compo = EDI_COMPO(
                 assembly,
-                branches=scheme.branches,
+                branches=scheme.get_ordered_branches(),
                 outputs=scheme.outputs,
             )
         else:
@@ -783,6 +889,107 @@ class DragonCase:
         return result_dict
 
     # -----------------------------------------------------------
+    # Shared x2m emission helpers
+    # -----------------------------------------------------------
+
+    @staticmethod
+    def _indent_block(block, indent):
+        """Prefix every non-empty line of ``block`` with ``indent``."""
+        return "".join(
+            f"{indent}{line}\n" if line.strip() else "\n"
+            for line in block.rstrip("\n").split("\n")
+        )
+
+    def _emit_asm_flu(self, proc, step, lib, trk, trkfil, flux_name,
+                      kinf_var, indent="", title="ASM: + FLU:",
+                      banner=True, echo_tag=""):
+        """Emit ASM: → FLU: → GREP K-INFINITY → ECHO for a flux step.
+
+        Parameters
+        ----------
+        proc : main_procedure
+            Procedure receiving the body lines.
+        step : CalculationStep
+            Flux step providing spatial method and leakage options.
+        lib, trk, trkfil : str
+            CLE-2000 names of the library, tracking and tracking file.
+        flux_name : str
+            CLE-2000 name of the FLUX object created by ``FLU:``.
+        kinf_var : str
+            CLE-2000 REAL variable receiving ``K-INFINITY`` (must be
+            declared by the caller).
+        indent : str
+            Indentation prefix (used inside branch WHILE loops).
+        title : str
+            Comment heading the block.
+        banner : bool
+            Use a 3-line ``****`` banner (True) or a single comment line.
+        echo_tag : str
+            Optional tag inserted in the ECHO (e.g. ``"L1 "``).
+        """
+        if banner:
+            proc.add_body_line(f"{indent}" + "*" * 50)
+            proc.add_body_line(f"{indent}* {title}")
+            proc.add_body_line(f"{indent}" + "*" * 50)
+        else:
+            proc.add_body_line(f"{indent}* {title}")
+
+        asm = ASM(step, lib, trk, trkfil)
+        for line in asm.build_call().splitlines():
+            proc.add_body_line(wrap_cle2000_line(f"{indent}{line}"))
+        proc.add_body_line("")
+
+        flu = FLU(step, flux_name, lib, trk, trkfil)
+        for line in flu.build_call().splitlines():
+            proc.add_body_line(wrap_cle2000_line(f"{indent}{line}"))
+
+        proc.add_body_line(
+            wrap_cle2000_line(
+                f"{indent}GREP: {flux_name} :: GETVAL "
+                f"'K-INFINITY' 1 1 1 >>{kinf_var}<< ;"
+            )
+        )
+        proc.add_body_line(
+            f'{indent}ECHO "{self.case_name} {echo_tag}kinf=" {kinf_var} ;'
+        )
+        proc.add_body_line("")
+
+    @staticmethod
+    def _find_mixeq(mixeq_procedures, from_step, to_step):
+        """Return the MIXEQ procedure name for ``from_step → to_step``,
+        or ``None`` if no numbering-strategy transition occurs there."""
+        for proc_name, _, current, nxt in mixeq_procedures or []:
+            if current == from_step and nxt == to_step:
+                return proc_name
+        return None
+
+    def _emit_mixeq(self, proc, mixeq_procedures, from_step, to_step,
+                    in_lib, out_lib, default_lib, indent=""):
+        """Emit the MIXEQ call for ``from_step → to_step`` if one exists.
+
+        Returns the library to be used by the next step: ``out_lib`` when
+        a MIXEQ call was emitted, ``default_lib`` otherwise.
+        """
+        proc_name = self._find_mixeq(mixeq_procedures, from_step, to_step)
+        if proc_name is None:
+            return default_lib
+        proc.add_body_line(f"{indent}* MIXEQ: {from_step} → {to_step}")
+        proc.add_body_line(
+            wrap_cle2000_line(f"{indent}{out_lib} := {proc_name} {in_lib} ;")
+        )
+        proc.add_body_line("")
+        return out_lib
+
+    @staticmethod
+    def _emit_delete(proc, objects, indent=""):
+        """Emit a single ``DELETE:`` call over ``objects`` (order kept,
+        duplicates removed)."""
+        names = " ".join(dict.fromkeys(objects))
+        proc.add_body_line(
+            wrap_cle2000_line(f"{indent}{names} := DELETE: {names} ;")
+        )
+
+    # -----------------------------------------------------------
     # Main x2m builder (single statepoint, backward compat)
     # -----------------------------------------------------------
 
@@ -830,11 +1037,7 @@ class DragonCase:
             proc.add_seq_binary(trkfil)
 
         # --- Variables ---
-        if hasattr(ssh_step, "lib_anisotropy_level"):
-            aniso = ssh_step.lib_anisotropy_level
-        else:
-            aniso = ssh_step.anisotropy_level
-        print(f"ssh_step anisotropy level = {aniso}")
+        aniso = scheme.library_anisotropy_level()
         proc.add_variable("o_anis", "INTEGER", aniso)
         proc.add_variable(
             "name_compo", "STRING",
@@ -926,28 +1129,16 @@ class DragonCase:
             wrap_cle2000_line(uss_line)
         )
         proc.add_body_line("   PASS 3")
-        asm_keyword = "PIJ" if ssh_step.spatial_method == "CP" else "ARM"
+        asm_keyword = solution_keyword(ssh_step.spatial_method)
         proc.add_body_line(f"    EDIT 1 {asm_keyword}")
         proc.add_body_line(";")
         proc.add_body_line("")
 
-        if mixeq_procedures:
-            for proc_name, _, current_step_name, next_step_name in mixeq_procedures:
-                if current_step_name == ssh_step.name and next_step_name == scheme.get_flux_steps()[0].name:
-                    proc.add_body_line(
-                        f"* MIXEQ: {current_step_name} → {next_step_name}"
-                    )
-                    mixeq_call = (
-                        f"LIBEQ := {proc_name} LIBRARY2 ;"
-                    )
-                    proc.add_body_line(
-                        wrap_cle2000_line(mixeq_call)
-                    )
-                    flux_library = "LIBEQ"
-                else:
-                    flux_library = "LIBRARY2"
-        else:
-            flux_library = "LIBRARY2"
+        flux_library = self._emit_mixeq(
+            proc, mixeq_procedures,
+            ssh_step.name, scheme.get_flux_steps()[0].name,
+            in_lib="LIBRARY2", out_lib="LIBEQ", default_lib="LIBRARY2",
+        )
 
         # --- ASM + FLU on flux step ---
         flux_steps = scheme.get_flux_steps()
@@ -955,52 +1146,12 @@ class DragonCase:
             flux_step = flux_steps[0]
             flux_trk, flux_trkfil = track_names[-1]
 
-            proc.add_body_line(
-                "*" * 50
+            proc.add_variable("kinf", "REAL")
+            self._emit_asm_flu(
+                proc, flux_step, flux_library, flux_trk, flux_trkfil,
+                flux_name="FLUX", kinf_var="kinf",
+                title="ASM: + FLU: flux calculation",
             )
-            proc.add_body_line(
-                "* ASM: + FLU: flux calculation"
-            )
-            proc.add_body_line(
-                "*" * 50
-            )
-            asm_line = (
-                f"SYS := ASM: {flux_library} "
-                f"{flux_trk} {flux_trkfil} ::"
-            )
-            proc.add_body_line(
-                wrap_cle2000_line(asm_line)
-            )
-            asm_keyword = "PIJ" if flux_step.spatial_method == "CP" else "ARM"
-            proc.add_body_line(f"    EDIT 1 {asm_keyword}")
-            proc.add_body_line(";")
-            proc.add_body_line("")
-
-            flu_line = (
-                f"FLUX := FLU: SYS {flux_library} "
-                f"{flux_trk} {flux_trkfil} ::"
-            )
-            proc.add_body_line(
-                wrap_cle2000_line(flu_line)
-            )
-            proc.add_body_line("    EDIT 1 TYPE K")
-            proc.add_body_line(";")
-
-            # GREP keff
-            keff_var = "keff"
-            validate_varname(keff_var)
-            proc.add_variable(keff_var, "REAL")
-            proc.add_body_line(
-                wrap_cle2000_line(
-                    "GREP: FLUX :: GETVAL "
-                    "'K-EFFECTIVE' 1 1 1 "
-                    f">>keff<< ;"
-                )
-            )
-            proc.add_body_line(
-                f'ECHO "{self.case_name} keff=" keff ;'
-            )
-            proc.add_body_line("")
 
             # --- EDIR sub-procedure call ---
             proc.add_body_line(
@@ -1084,10 +1235,7 @@ class DragonCase:
             proc.add_seq_binary(trkfil)
 
         # --- Variables ---
-        if hasattr(ssh_step, "lib_anisotropy_level"):
-            aniso = ssh_step.lib_anisotropy_level
-        else:
-            aniso = ssh_step.anisotropy_level
+        aniso = scheme.library_anisotropy_level()
         proc.add_variable("o_anis", "INTEGER", aniso)
         proc.add_variable(
             "name_compo", "STRING",
@@ -1119,11 +1267,10 @@ class DragonCase:
         # Coolant density isotopic density variables
         density_branch = scheme.get_branch("coolant_density")
         if density_branch:
-            proc.add_variable("N_H", "REAL")
-            proc.add_variable("N_O", "REAL")
+            self._declare_coolant_density_vars(proc, density_branch)
 
-        # keff
-        proc.add_variable("keff", "REAL")
+        # kinf
+        proc.add_variable("kinf", "REAL")
 
         # --- TDT file SEQ_ASCII imports ---
         tdt_map = trk.get_tdt_file_mapping()
@@ -1183,31 +1330,10 @@ class DragonCase:
         utl_block += ";\n"
         proc.add_body_block(utl_block)
 
-        # Pre-compute N_H and N_O arrays for coolant density branch
+        # Coolant isotopic densities at each coolant density statepoint
         if density_branch:
-            iso_densities = compute_water_iso_densities_at_densities(
-                density_branch.values
-            )
-            nh_vals = " ".join(
-                f"{d['H1']:.8E}" for d in iso_densities
-            )
-            no_vals = " ".join(
-                f"{d['O16']:.8E}" for d in iso_densities
-            )
-            n_dens = len(density_branch.values)
-            proc.add_variable("n_dens", "INTEGER", n_dens)
-
-            nh_utl = (
-                f"PARAMS := UTL: PARAMS ::\n"
-                f"    CREA\n"
-                f"        N_H_arr <<n_dens>> =\n"
-                f"            {nh_vals}\n"
-                f"    CREA\n"
-                f"        N_O_arr <<n_dens>> =\n"
-                f"            {no_vals}\n"
-                f";\n"
-            )
-            proc.add_body_block(nh_utl)
+            proc.add_body_block(
+                self._coolant_density_utl_block(proc, density_branch))
 
         proc.add_body_line("")
 
@@ -1251,24 +1377,10 @@ class DragonCase:
                     f">>{branch.para_name}<< ;"
                 )
             )
-            # If this is the coolant density branch, also GREP N_H, N_O
+            # If this is the coolant density branch, also GREP the isotopics
             if branch.type == "coolant_density":
-                proc.add_body_line(
-                    wrap_cle2000_line(
-                        f"{indent}    GREP: PARAMS :: "
-                        f"GETVAL 'N_H_arr' "
-                        f"<<{branch.counter_var}>> "
-                        f">>N_H<< ;"
-                    )
-                )
-                proc.add_body_line(
-                    wrap_cle2000_line(
-                        f"{indent}    GREP: PARAMS :: "
-                        f"GETVAL 'N_O_arr' "
-                        f"<<{branch.counter_var}>> "
-                        f">>N_O<< ;"
-                    )
-                )
+                for line in self._coolant_density_grep_lines(branch, indent):
+                    proc.add_body_line(line)
 
         # Inner body (deepest indentation)
         inner_indent = "    " * len(ordered_branches)
@@ -1315,24 +1427,15 @@ class DragonCase:
         else:
             transport_correction = "NONE"
 
-        # Build MIX call — pass N_H N_O if density branch exists
-        if density_branch:
-            mix_call_line = (
-                f"LIBRARY := {mix_proc_name} :: "
-                f"<<Draglib>> '{ssh_method}' <<o_anis>> "
-                f"'{transport_correction}' "
-                f"<<TFUEL>> <<TBOX>> <<TCLAD>> "
-                f"<<TCOOL>> <<TMODE>> <<TCTRL>> "
-                f"<<N_H>> <<N_O>> ;"
-            )
-        else:
-            mix_call_line = (
-                f"LIBRARY := {mix_proc_name} :: "
-                f"<<Draglib>> '{ssh_method}' <<o_anis>> "
-                f"'{transport_correction}' "
-                f"<<TFUEL>> <<TBOX>> <<TCLAD>> "
-                f"<<TCOOL>> <<TMODE>> <<TCTRL>> ;"
-            )
+        # Build MIX call — pass the coolant isotopics if density branch exists
+        mix_call_line = (
+            f"LIBRARY := {mix_proc_name} :: "
+            f"<<Draglib>> '{ssh_method}' <<o_anis>> "
+            f"'{transport_correction}' "
+            f"<<TFUEL>> <<TBOX>> <<TCLAD>> "
+            f"<<TCOOL>> <<TMODE>> <<TCTRL>>"
+            f"{self._coolant_density_mix_args(density_branch)} ;"
+        )
         proc.add_body_line(
             f"{inner_indent}* LIB: creation"
         )
@@ -1357,96 +1460,42 @@ class DragonCase:
                 f"{inner_indent}{uss_line}"
             )
         )
-        ssh_asm_keyword = "PIJ" if ssh_step.spatial_method == "CP" else "ARM"
+        ssh_asm_keyword = solution_keyword(ssh_step.spatial_method)
         proc.add_body_line(
             f"{inner_indent}    EDIT 1 {ssh_asm_keyword}"
         )
-        proc.add_body_line("    PASS 3")
+        proc.add_body_line(f"{inner_indent}    PASS 3")
         proc.add_body_line(f"{inner_indent};")
         proc.add_body_line("\n")
 
-        if mixeq_procedures:
-            for proc_name, _, current_step_name, next_step_name in mixeq_procedures:
-                if current_step_name == ssh_step.name and next_step_name == scheme.get_flux_steps()[0].name:
-                    proc.add_body_line(
-                        f"{inner_indent}* MIXEQ: {current_step_name} → {next_step_name}"
-                    )
-                    mixeq_call = (
-                        f"LIBEQ := {proc_name} LIBRARY2 ;"
-                    )
-                    proc.add_body_line(
-                        wrap_cle2000_line(
-                            f"{inner_indent}{mixeq_call}"
-                        )
-                    )
-                    proc.add_body_line("")
-                    flux_library = "LIBEQ"
-                else:
-                    flux_library = "LIBRARY2"
-        else:
-            flux_library = "LIBRARY2"
+        flux_library = self._emit_mixeq(
+            proc, mixeq_procedures,
+            ssh_step.name, scheme.get_flux_steps()[0].name,
+            in_lib="LIBRARY2", out_lib="LIBEQ", default_lib="LIBRARY2",
+            indent=inner_indent,
+        )
 
         # --- ASM + FLU on flux step ---
         flux_steps = scheme.get_flux_steps()
         if flux_steps:
             flux_trk, flux_trkfil = track_names[-1]
 
-            proc.add_body_line(
-                f"{inner_indent}* ASM: + FLU:"
+            self._emit_asm_flu(
+                proc, flux_steps[0], flux_library, flux_trk, flux_trkfil,
+                flux_name="FLUX", kinf_var="kinf", indent=inner_indent,
+                banner=False,
             )
-            asm_line = (
-                f"SYS := ASM: {flux_library} "
-                f"{flux_trk} {flux_trkfil} ::"
-            )
-            proc.add_body_line(
-                wrap_cle2000_line(
-                    f"{inner_indent}{asm_line}"
-                )
-            )
-            asm_keyword = "PIJ" if flux_steps[0].spatial_method == "CP" else "ARM"
-            proc.add_body_line(
-                f"{inner_indent}    EDIT 1 {asm_keyword}"
-            )
-            proc.add_body_line(f"{inner_indent};")
-            proc.add_body_line("")
-
-            flu_line = (
-                f"FLUX := FLU: SYS {flux_library} "
-                f"{flux_trk} {flux_trkfil} ::"
-            )
-            proc.add_body_line(
-                wrap_cle2000_line(
-                    f"{inner_indent}{flu_line}"
-                )
-            )
-            proc.add_body_line(
-                f"{inner_indent}    EDIT 1 TYPE K"
-            )
-            proc.add_body_line(f"{inner_indent};")
-
-            # GREP keff
-            proc.add_body_line(
-                wrap_cle2000_line(
-                    f"{inner_indent}GREP: FLUX :: GETVAL "
-                    f"'K-EFFECTIVE' 1 1 1 "
-                    f">>keff<< ;"
-                )
-            )
-            proc.add_body_line(
-                f'{inner_indent}ECHO '
-                f'"{self.case_name} keff=" keff ;'
-            )
-            proc.add_body_line("")
 
             # --- EDIR sub-procedure call ---
             proc.add_body_line(
                 f"{inner_indent}* EDI/COMPO call"
             )
             # Build the EDIR call with branch params
-            # COMPO is passed as I/O data structure
+            # COMPO is passed as I/O data structure. CLE-2000 passes them
+            # by position: same list as the >>...<< reads of EDIR.c2m.
             para_args = " ".join(
                 f"<<{b.para_name}>>"
-                for b in ordered_branches
+                for b in edi_compo.branches
             )
             edir_call = (
                 f"COMPO := {edir_proc_name} FLUX {flux_library} "
@@ -1464,11 +1513,11 @@ class DragonCase:
             proc.add_body_line(
                 f"{inner_indent}* Cleanup"
             )
-            proc.add_body_line(
-                wrap_cle2000_line(
-                    f"{inner_indent}LIBRARY {flux_library} := "
-                    f"DELETE: LIBRARY {flux_library} ;"
-                )
+            # Delete every library created in the loop body, so that
+            # the next statepoint can re-create them
+            self._emit_delete(
+                proc, ["LIBRARY", "LIBRARY2", flux_library],
+                indent=inner_indent,
             )
             proc.add_body_line(
                 f"{inner_indent}FLUX := DELETE: FLUX ;"
@@ -1598,16 +1647,13 @@ class DragonCase:
             proc.add_seq_binary(trkfil)
 
         # --- Variables ---
-        if hasattr(ssh_step, "lib_anisotropy_level"):
-            aniso = ssh_step.lib_anisotropy_level
-        else:
-            aniso = ssh_step.anisotropy_level
+        aniso = scheme.library_anisotropy_level()
         proc.add_variable("o_anis", "INTEGER", aniso)
         proc.add_variable("name_compo", "STRING",
                           f"_CPO_{self.case_name}")
         proc.add_variable("Draglib", "STRING", draglib_alias)
-        proc.add_variable("keffL1", "REAL")
-        proc.add_variable("keffL2", "REAL")
+        proc.add_variable("kinfL1", "REAL")
+        proc.add_variable("kinfL2", "REAL")
 
         # Temperature variables
         temps = self._extract_cle2000_temperatures()
@@ -1665,7 +1711,7 @@ class DragonCase:
         proc.add_body_line("")
 
         # --- USS call (SSH tracking) ---
-        uss_keyword = "PIJ" if ssh_step.spatial_method == "CP" else "ARM"
+        uss_keyword = solution_keyword(ssh_step.spatial_method)
         proc.add_body_line("*" * 50)
         proc.add_body_line("* USS: self-shielding")
         proc.add_body_line("*" * 50)
@@ -1679,54 +1725,18 @@ class DragonCase:
         proc.add_body_line(";")
         proc.add_body_line("")
 
-        if mixeq_procedures:
-            for proc_name, _, current_step_name, next_step_name in mixeq_procedures:
-                if current_step_name == ssh_step.name and next_step_name == l1_step.name:
-                    proc.add_body_line(
-                        f"* MIXEQ: {current_step_name} → {next_step_name}"
-                    )
-                    mixeq_call = (
-                        f"LIBEQL1 := {proc_name} LIBRARY2 ;"
-                    )
-                    proc.add_body_line(
-                        wrap_cle2000_line(
-                            f"{mixeq_call}"
-                        )
-                    )
-                    proc.add_body_line("")
-                    flux_level1_library = "LIBEQL1"
-                else:
-                    flux_level1_library = "LIBRARY2"
-        else:
-            flux_level1_library = "LIBRARY2"
+        # SSH and L1 share the same numbering strategy (enforced by
+        # _check_supported_mixeq_transitions), so L1 uses the
+        # self-shielded library directly.
+        flux_level1_library = "LIBRARY2"
 
         # --- ASM L1 + FLU L1 ---
-        l1_asm_keyword = "PIJ" if l1_step.spatial_method == "CP" else "ARM"
-        proc.add_body_line("*" * 50)
-        proc.add_body_line("* ASM: + FLU: — first level")
-        proc.add_body_line("*" * 50)
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"SYS := ASM: {flux_level1_library} {l1_trk} {l1_trkfil} ::"
-            )
+        l1_asm_keyword = solution_keyword(l1_step.spatial_method)
+        self._emit_asm_flu(
+            proc, l1_step, flux_level1_library, l1_trk, l1_trkfil,
+            flux_name="FLUXL1", kinf_var="kinfL1",
+            title="ASM: + FLU: — first level", echo_tag="L1 ",
         )
-        proc.add_body_line(f"    EDIT 1 {l1_asm_keyword}")
-        proc.add_body_line(";")
-        proc.add_body_line("")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"FLUXL1 := FLU: SYS {flux_level1_library} {l1_trk} {l1_trkfil} ::"
-            )
-        )
-        proc.add_body_line("    EDIT 1 TYPE K")
-        proc.add_body_line(";")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                "GREP: FLUXL1 :: GETVAL 'K-EFFECTIVE' 1 1 1 >>keffL1<< ;"
-            )
-        )
-        proc.add_body_line(f'ECHO "{self.case_name} L1 keff=" keffL1 ;')
-        proc.add_body_line("")
 
         # --- EDI condensation ---
         proc.add_body_line("*" * 50)
@@ -1757,55 +1767,18 @@ class DragonCase:
         proc.add_body_line(wrap_cle2000_line(delete_l1))
         proc.add_body_line("")
 
-        if mixeq_procedures:
-            for proc_name, _, current_step_name, next_step_name in mixeq_procedures:
-                if current_step_name == l1_step.name and next_step_name == l2_step.name:
-                    proc.add_body_line(
-                        f"* MIXEQ: {current_step_name} → {next_step_name}"
-                    )
-                    mixeq_call = (
-                        f"LIBEQL2 := {proc_name} {edi_cond.lib_name} ;"
-                    )
-                    proc.add_body_line(
-                        wrap_cle2000_line(
-                            f"{mixeq_call}"
-                        )
-                    )
-                    proc.add_body_line("")
-                    flux_level2_library = "LIBEQL2"
-                else:
-                    flux_level2_library = edi_cond.lib_name
-        else:
-            flux_level2_library = edi_cond.lib_name
+        flux_level2_library = self._emit_mixeq(
+            proc, mixeq_procedures, l1_step.name, l2_step.name,
+            in_lib=edi_cond.lib_name, out_lib="LIBEQL2",
+            default_lib=edi_cond.lib_name,
+        )
 
         # --- ASM L2 + FLU L2 ---
-        l2_asm_keyword = "PIJ" if l2_step.spatial_method == "CP" else "ARM"
-        proc.add_body_line("*" * 50)
-        proc.add_body_line("* ASM: + FLU: — second level")
-        proc.add_body_line("*" * 50)
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"SYS := ASM: {flux_level2_library} {l2_trk} {l2_trkfil} ::"
-            )
+        self._emit_asm_flu(
+            proc, l2_step, flux_level2_library, l2_trk, l2_trkfil,
+            flux_name="FLUXL2", kinf_var="kinfL2",
+            title="ASM: + FLU: — second level", echo_tag="L2 ",
         )
-        proc.add_body_line(f"    {l2_asm_keyword} EDIT 1")
-        proc.add_body_line(";")
-        proc.add_body_line("")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"FLUXL2 := FLU: {flux_level2_library} SYS "
-                f"{l2_trk} {l2_trkfil} ::"
-            )
-        )
-        proc.add_body_line("    EDIT 1 TYPE K")
-        proc.add_body_line(";")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                "GREP: FLUXL2 :: GETVAL 'K-EFFECTIVE' 1 1 1 >>keffL2<< ;"
-            )
-        )
-        proc.add_body_line(f'ECHO "{self.case_name} L2 keff=" keffL2 ;')
-        proc.add_body_line("")
 
         # --- EDIR call (uses coarse library and L2 tracking) ---
         proc.add_body_line("*" * 50)
@@ -1878,10 +1851,7 @@ class DragonCase:
             proc.add_seq_binary(trkfil)
 
         # --- Variables ---
-        if hasattr(ssh_step, "lib_anisotropy_level"):
-            aniso = ssh_step.lib_anisotropy_level
-        else:
-            aniso = ssh_step.anisotropy_level
+        aniso = scheme.library_anisotropy_level()
         proc.add_variable("o_anis", "INTEGER", aniso)
         proc.add_variable("name_compo", "STRING",
                           f"_CPO_{self.case_name}")
@@ -1897,11 +1867,10 @@ class DragonCase:
 
         density_branch = scheme.get_branch("coolant_density")
         if density_branch:
-            proc.add_variable("N_H", "REAL")
-            proc.add_variable("N_O", "REAL")
+            self._declare_coolant_density_vars(proc, density_branch)
 
-        proc.add_variable("keffL1", "REAL")
-        proc.add_variable("keffL2", "REAL")
+        proc.add_variable("kinfL1", "REAL")
+        proc.add_variable("kinfL2", "REAL")
 
         # --- TDT SEQ_ASCII imports ---
         tdt_map = trk.get_tdt_file_mapping()
@@ -1950,27 +1919,8 @@ class DragonCase:
         proc.add_body_block(utl_block)
 
         if density_branch:
-            iso_densities = compute_water_iso_densities_at_densities(
-                density_branch.values
-            )
-            nh_vals = " ".join(
-                f"{d['H1']:.8E}" for d in iso_densities
-            )
-            no_vals = " ".join(
-                f"{d['O16']:.8E}" for d in iso_densities
-            )
-            n_dens = len(density_branch.values)
-            proc.add_variable("n_dens", "INTEGER", n_dens)
             proc.add_body_block(
-                f"PARAMS := UTL: PARAMS ::\n"
-                f"    CREA\n"
-                f"        N_H_arr <<n_dens>> =\n"
-                f"            {nh_vals}\n"
-                f"    CREA\n"
-                f"        N_O_arr <<n_dens>> =\n"
-                f"            {no_vals}\n"
-                f";\n"
-            )
+                self._coolant_density_utl_block(proc, density_branch))
 
         proc.add_body_line("")
 
@@ -2007,20 +1957,8 @@ class DragonCase:
                 )
             )
             if branch.type == "coolant_density":
-                proc.add_body_line(
-                    wrap_cle2000_line(
-                        f"{indent}    GREP: PARAMS :: "
-                        f"GETVAL 'N_H_arr' "
-                        f"<<{branch.counter_var}>> >>N_H<< ;"
-                    )
-                )
-                proc.add_body_line(
-                    wrap_cle2000_line(
-                        f"{indent}    GREP: PARAMS :: "
-                        f"GETVAL 'N_O_arr' "
-                        f"<<{branch.counter_var}>> >>N_O<< ;"
-                    )
-                )
+                for line in self._coolant_density_grep_lines(branch, indent):
+                    proc.add_body_line(line)
 
         inner_indent = "    " * len(ordered_branches)
 
@@ -2054,23 +1992,14 @@ class DragonCase:
         else:
             transport_correction = "NONE"
 
-        if density_branch:
-            mix_line = (
-                f"LIBRARY := {mix_proc_name} :: "
-                f"<<Draglib>> '{ssh_method}' <<o_anis>> "
-                f"'{transport_correction}' "
-                f"<<TFUEL>> <<TBOX>> <<TCLAD>> "
-                f"<<TCOOL>> <<TMODE>> <<TCTRL>> "
-                f"<<N_H>> <<N_O>> ;"
-            )
-        else:
-            mix_line = (
-                f"LIBRARY := {mix_proc_name} :: "
-                f"<<Draglib>> '{ssh_method}' <<o_anis>> "
-                f"'{transport_correction}' "
-                f"<<TFUEL>> <<TBOX>> <<TCLAD>> "
-                f"<<TCOOL>> <<TMODE>> <<TCTRL>> ;"
-            )
+        mix_line = (
+            f"LIBRARY := {mix_proc_name} :: "
+            f"<<Draglib>> '{ssh_method}' <<o_anis>> "
+            f"'{transport_correction}' "
+            f"<<TFUEL>> <<TBOX>> <<TCLAD>> "
+            f"<<TCOOL>> <<TMODE>> <<TCTRL>>"
+            f"{self._coolant_density_mix_args(density_branch)} ;"
+        )
         proc.add_body_line(f"{inner_indent}* LIB: creation")
         proc.add_body_line(
             wrap_cle2000_line(f"{inner_indent}{mix_line}")
@@ -2078,7 +2007,7 @@ class DragonCase:
         proc.add_body_line("")
 
         # --- USS ---
-        uss_keyword = "PIJ" if ssh_step.spatial_method == "CP" else "ARM"
+        uss_keyword = solution_keyword(ssh_step.spatial_method)
         proc.add_body_line(f"{inner_indent}* USS: self-shielding")
         proc.add_body_line(
             wrap_cle2000_line(
@@ -2091,72 +2020,32 @@ class DragonCase:
         proc.add_body_line(f"{inner_indent};")
         proc.add_body_line("")
 
-        if mixeq_procedures:
-            for proc_name, _, current_step_name, next_step_name in mixeq_procedures:
-                if current_step_name == ssh_step.name and next_step_name == l1_step.name:
-                    proc.add_body_line(
-                        f"{inner_indent}* MIXEQ: {current_step_name} → {next_step_name}"
-                    )
-                    mixeq_call = (
-                        f"{inner_indent}LIBEQL1 := {proc_name} LIBRARY2 ;"
-                    )
-                    proc.add_body_line(
-                        wrap_cle2000_line(
-                            f"{mixeq_call}"
-                        )
-                    )
-                    proc.add_body_line("")
-                    flux_level1_library = "LIBEQL1"
-                else:
-                    flux_level1_library = "LIBRARY2"
-        else:
-            flux_level1_library = "LIBRARY2"
+        # SSH and L1 share the same numbering strategy (enforced by
+        # _check_supported_mixeq_transitions), so L1 uses the
+        # self-shielded library directly.
+        flux_level1_library = "LIBRARY2"
 
         # --- ASM L1 + FLU L1 ---
-        l1_asm_keyword = "PIJ" if l1_step.spatial_method == "CP" else "ARM"
-        proc.add_body_line(f"{inner_indent}* ASM: + FLU: — first level")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"{inner_indent}SYS := ASM: {flux_level1_library} "
-                f"{l1_trk} {l1_trkfil} ::"
-            )
+        l1_asm_keyword = solution_keyword(l1_step.spatial_method)
+        self._emit_asm_flu(
+            proc, l1_step, flux_level1_library, l1_trk, l1_trkfil,
+            flux_name="FLUXL1", kinf_var="kinfL1", indent=inner_indent,
+            title="ASM: + FLU: — first level", banner=False,
+            echo_tag="L1 ",
         )
-        proc.add_body_line(f"{inner_indent}    EDIT 1 {l1_asm_keyword}")
-        proc.add_body_line(f"{inner_indent};")
-        proc.add_body_line("")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"{inner_indent}FLUXL1 := FLU: SYS {flux_level1_library} "
-                f"{l1_trk} {l1_trkfil} ::"
-            )
-        )
-        proc.add_body_line(f"{inner_indent}    EDIT 1 TYPE K")
-        proc.add_body_line(f"{inner_indent};")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"{inner_indent}GREP: FLUXL1 :: GETVAL "
-                f"'K-EFFECTIVE' 1 1 1 >>keffL1<< ;"
-            )
-        )
-        proc.add_body_line(
-            f'{inner_indent}ECHO "{self.case_name} L1 keff=" keffL1 ;'
-        )
-        proc.add_body_line("")
 
         # --- EDI condensation ---
         proc.add_body_line(
             f"{inner_indent}* EDI: energy condensation (L1 → coarse)"
         )
 
-        def _indent_block(block, indent):
-            return "".join(
-                f"{indent}{line}\n" if line.strip() else "\n"
-                for line in block.rstrip("\n").split("\n")
-            )
+        _indent_block = self._indent_block
 
         proc.add_body_block(
             _indent_block(
-                edi_cond.build_edi_call("FLUXL1", "LIBRARY2", l1_trk),
+                edi_cond.build_edi_call(
+                    "FLUXL1", flux_level1_library, l1_trk
+                ),
                 inner_indent,
             )
         )
@@ -2189,63 +2078,25 @@ class DragonCase:
         )
         proc.add_body_line("")
 
-        if mixeq_procedures:
-            for proc_name, _, current_step_name, next_step_name in mixeq_procedures:
-                if current_step_name == l1_step.name and next_step_name == l2_step.name:
-                    proc.add_body_line(
-                        f"{inner_indent}* MIXEQ: {current_step_name} → {next_step_name}"
-                    )
-                    mixeq_call = (
-                        f"{inner_indent} LIBEQL2 := "
-                        f"{proc_name} {edi_cond.lib_name} ;"
-                    )
-                    proc.add_body_line(
-                        wrap_cle2000_line(
-                            f"{mixeq_call}"
-                        )
-                    )
-                    proc.add_body_line("")
-                    flux_level2_library = "LIBEQL2"
-                else:
-                    flux_level2_library = edi_cond.lib_name
-        else:
-            flux_level2_library = edi_cond.lib_name
+        flux_level2_library = self._emit_mixeq(
+            proc, mixeq_procedures, l1_step.name, l2_step.name,
+            in_lib=edi_cond.lib_name, out_lib="LIBEQL2",
+            default_lib=edi_cond.lib_name, indent=inner_indent,
+        )
 
         # --- ASM L2 + FLU L2 ---
-        l2_asm_keyword = "PIJ" if l2_step.spatial_method == "CP" else "ARM"
-        proc.add_body_line(f"{inner_indent}* ASM: + FLU: — second level")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"{inner_indent}SYS := ASM: {flux_level2_library} "
-                f"{l2_trk} {l2_trkfil} ::"
-            )
+        self._emit_asm_flu(
+            proc, l2_step, flux_level2_library, l2_trk, l2_trkfil,
+            flux_name="FLUXL2", kinf_var="kinfL2", indent=inner_indent,
+            title="ASM: + FLU: — second level", banner=False,
+            echo_tag="L2 ",
         )
-        proc.add_body_line(f"{inner_indent}    {l2_asm_keyword} EDIT 1")
-        proc.add_body_line(f"{inner_indent};")
-        proc.add_body_line("")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"{inner_indent}FLUXL2 := FLU: {flux_level2_library} SYS "
-                f"{l2_trk} {l2_trkfil} ::"
-            )
-        )
-        proc.add_body_line(f"{inner_indent}    EDIT 1 TYPE K")
-        proc.add_body_line(f"{inner_indent};")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"{inner_indent}GREP: FLUXL2 :: GETVAL "
-                f"'K-EFFECTIVE' 1 1 1 >>keffL2<< ;"
-            )
-        )
-        proc.add_body_line(
-            f'{inner_indent}ECHO "{self.case_name} L2 keff=" keffL2 ;'
-        )
-        proc.add_body_line("")
 
         # --- EDIR call (coarse library + L2 tracking) ---
         proc.add_body_line(f"{inner_indent}* EDI/COMPO call")
+        # Positional: same list as the >>...<< reads of EDIR.c2m.
         para_args = " ".join(
-            f"<<{b.para_name}>>" for b in ordered_branches
+            f"<<{b.para_name}>>" for b in edi_compo.branches
         )
         proc.add_body_line(
             wrap_cle2000_line(
@@ -2259,13 +2110,13 @@ class DragonCase:
 
         # --- Cleanup per statepoint ---
         proc.add_body_line(f"{inner_indent}* Cleanup")
-        proc.add_body_line(
-            wrap_cle2000_line(
-                f"{inner_indent}LIBRARY LIBRARY2 "
-                f"{flux_level2_library} := "
-                f"DELETE: LIBRARY LIBRARY2 "
-                f"{flux_level2_library} ;"
-            )
+        # Delete every library created in the loop body (including the
+        # condensed library when a MIXEQ produced LIBEQL2 from it), so
+        # that the next statepoint can re-create them
+        self._emit_delete(
+            proc,
+            ["LIBRARY", "LIBRARY2", edi_cond.lib_name, flux_level2_library],
+            indent=inner_indent,
         )
         proc.add_body_line(
             f"{inner_indent}FLUXL2 := DELETE: FLUXL2 ;"
