@@ -4,6 +4,7 @@
 
 import glob
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -85,6 +86,53 @@ def test_resolved_yaml_generates_identical_procedures(case, yaml_path, tmp_path)
                          DragonCalculationScheme.from_yaml(yaml_path).copy(), case)
     assert any(n.endswith(".x2m") for n in original)
     assert original == from_file == from_obj
+
+
+def _anis(files):
+    """(ANIS of LIB:, set of the ANIS of the SALT: calls) in generated files."""
+    x2m = next(v for k, v in files.items() if k.endswith(".x2m"))
+    return (int(re.search(r"INTEGER o_anis := (\d+)", x2m)[1]),
+            {int(n) for n in re.findall(r"^\s*ANIS (\d+)", files["TRK.c2m"], re.M)})
+
+
+@pytest.mark.parametrize("level", [1, 2, 4])
+@pytest.mark.parametrize("case,yaml_path", [
+    (GE14_CASE, GE14_CALC_SCHEME_1L_YAML),
+    (AT10_2L_CASE, AT10_4x4_CALC_SCHEME_2L_SPLIT_YAML),
+], ids=["GE14_1L_branches", "AT10_2L"])
+@pytest.mark.parametrize("branches", [True, False], ids=["branches", "no_branches"])
+def test_anisotropy_with_and_without_transport_correction(case, yaml_path, level, branches, tmp_path):
+    """APOL: LIB at P1 (ANIS 2) to build the corrected P0, trackings at P0
+    (ANIS 1), whatever the YAML level. No correction: the SSH level everywhere."""
+    s = DragonCalculationScheme.from_yaml(yaml_path)
+    if branches and not s.branches:
+        s = s.with_coolant_statepoints({"00": {"H1": 0.049, "O16": 0.0245}})
+    if not branches:
+        s.branches = []
+        for o in s.outputs:
+            o.state_points = "ALL"
+    ssh = s.get_self_shielding_steps()[0].name
+    for correction, expected in (("APOL", (2, {1})), ("NONE", (level, {level})),
+                                 (None, (level, {level}))):
+        v = s.with_step(ssh, anisotropy_level=level, transport_correction=correction)
+        assert _anis(_generate(tmp_path / str(correction), v, case)) == expected
+
+
+@pytest.mark.parametrize("case,yaml_path", [
+    (GE14_CASE, GE14_CALC_SCHEME_1L_YAML),
+    (AT10_2L_CASE, AT10_4x4_CALC_SCHEME_2L_SPLIT_YAML),
+], ids=["no_correction", "APOL"])
+def test_generation_does_not_modify_the_scheme(case, yaml_path, tmp_path):
+    """The runner archives the scheme after generation: it must be unchanged
+    and regenerate the same procedures (plan issue 16)."""
+    s = DragonCalculationScheme.from_yaml(yaml_path)
+    before, tag = s.to_dict(), s.variant_tag
+    files = _generate(tmp_path / "run", s, case)
+    assert s.to_dict() == before
+    assert s.variant_tag == tag
+    archived = tmp_path / "CALC_SCHEME_resolved.yaml"
+    s.to_yaml(archived)
+    assert _generate(tmp_path / "again", str(archived), case) == files
 
 
 def test_copy_is_independent():

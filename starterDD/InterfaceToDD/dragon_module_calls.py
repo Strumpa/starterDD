@@ -1554,6 +1554,8 @@ class SALT:
         ``step.name`` when ``None``.
     title : str or None
         Title string for the SALT call.  Auto-generated if ``None``.
+    anisotropy_level : int or None
+        ``ANIS`` value.  ``None``: the value of the step.
     """
 
     AVAILABLE_QUADRATURES = (
@@ -1562,9 +1564,11 @@ class SALT:
     AVAILABLE_TSPC_ANGLES = (2, 6, 8, 12, 14, 18, 20, 24, 30)
 
     def __init__(self, calculation_step, tdt_var_name,
-                 track_name=None, title=None):
+                 track_name=None, title=None, anisotropy_level=None):
         self.step = calculation_step
         self.tdt_var_name = tdt_var_name
+        self.anisotropy_level = (calculation_step.anisotropy_level
+                                 if anisotropy_level is None else anisotropy_level)
 
         step_tag = self.step.name.upper()
         self.track_name = track_name or f"TRK{step_tag}"
@@ -1592,7 +1596,7 @@ class SALT:
         lines.append(f"    TITLE '{self.title}'")
         if self.batch:
             lines.append(f"    BATCH {self.batch}")
-        lines.append(f"    ANIS {s.anisotropy_level}")
+        lines.append(f"    ANIS {self.anisotropy_level}")
         
         if s.spatial_method == "MOC":  
             lines.append("    ALLG")
@@ -1639,10 +1643,14 @@ class MCCGT:
         AAC iteration limit (default 100).
     krylov_dim : int
         Krylov subspace dimension (default 10).
+    anisotropy_level : int or None
+        ``ANIS`` value of the tracking, sets the number of polar angles.
+        ``None``: the value of the step.
     """
 
     def __init__(self, calculation_step, track_name=None,
-                 max_inner_iterations=100, krylov_dim=10):
+                 max_inner_iterations=100, krylov_dim=10,
+                 anisotropy_level=None):
         if calculation_step.spatial_method != "MOC":
             raise ValueError(
                 "MCCGT is only applicable for MOC steps."
@@ -1653,7 +1661,9 @@ class MCCGT:
         self.trkfil_name = f"TRKFIL{step_tag}"
         self.max_inner_iterations = max_inner_iterations
         self.nmu = 4  # default number of polar angles for quadrature
-        if self.step.anisotropy_level > 4:
+        if anisotropy_level is None:
+            anisotropy_level = calculation_step.anisotropy_level
+        if anisotropy_level > 4:
             self.nmu = 6
 
     def build_mccgt_call(self):
@@ -1698,25 +1708,21 @@ class TRK:
         self._build_tracking_objects()
 
     def _build_tracking_objects(self):
-        """Create SALT (and MCCGT) objects for each trackable step."""
+        """Create SALT (and MCCGT) objects for each trackable step.
+
+        The steps are not modified: the scheme is archived after the
+        procedures are generated and must reproduce the run.
+        """
+        anis = self.scheme.tracking_anisotropy_level()
+        if self.scheme.has_transport_correction():
+            print("[TRK] Transport correction: LIB ANIS "
+                  f"{self.scheme.library_anisotropy_level()}, tracking ANIS {anis}")
         for step in self.scheme.get_trackable_steps():
-            if step.step_type == "self_shielding":
-                if step.transport_correction == "NONE" or step.transport_correction is None:
-                    self.problem_anisotropy_level = step.anisotropy_level
-                else:
-                    step.lib_anisotropy_level = step.anisotropy_level
-                    step.anisotropy_level = 1
-                    print(f"Enforcing anisotropy level to 1 for P0 + CTRA")
-            else:
-                if step.transport_correction == "NONE" or step.transport_correction is None:
-                    step.anisotropy_level = getattr(self, "problem_anisotropy_level", 1)
-                else:
-                    step.anisotropy_level = 1
             tdt_var = self._tdt_var_name(step)
-            salt = SALT(step, tdt_var)
+            salt = SALT(step, tdt_var, anisotropy_level=anis)
             self._salt_objects.append(salt)
             if step.spatial_method == "MOC":
-                mccgt = MCCGT(step)
+                mccgt = MCCGT(step, anisotropy_level=anis)
                 self._mccgt_objects.append(mccgt)
 
     def _tdt_var_name(self, step):

@@ -1145,6 +1145,15 @@ class CalculationStep:
         n_rows by n_cols table ordered in x-increasing, y-increasing logic with GEOM.yaml::lattice_description dimensions 
         Entries should be strings that will be used as glow's PropertyType.MACRO property.
         If None : by default each fuel cell, water rod and strip rectangle gets an independent macro assigned.
+    anisotropy_level : int
+        Scattering anisotropy (1 = P0, 2 = P1, ...).  The value of the
+        self-shielding step applies to the library and to the tracking of
+        every step; it is ignored when ``transport_correction`` is set.
+    transport_correction : str or None
+        Self-shielding steps only.  ``CTRA`` option of ``LIB:``: ``"APOL"``,
+        or ``"NONE"`` / ``None`` for no correction.  With a correction,
+        ``LIB:`` is called with ``ANIS 2`` (P1 data, needed to build the
+        corrected P0 cross sections) and all trackings with ``ANIS 1``.
     leakage_model : str or None
         Flux steps only.  Model used by ``FLU:`` to compute the leakage
         coefficients in a fundamental mode (``TYPE K``) calculation with
@@ -2105,6 +2114,38 @@ class DragonCalculationScheme:
         """
         return [s for s in self.steps
                 if s.step_type != "edition_between_levels"]
+
+    # ------------------------------------------------------------------
+    # Scattering anisotropy
+    # ------------------------------------------------------------------
+
+    def has_transport_correction(self):
+        """``True`` if ``LIB:`` applies a transport correction (``CTRA``),
+        i.e. the self-shielding step sets ``transport_correction``."""
+        ssh = self.get_self_shielding_steps()
+        return bool(ssh) and ssh[0].transport_correction not in (None, "NONE")
+
+    def library_anisotropy_level(self):
+        """``ANIS`` value of ``LIB:`` (1 = P0, 2 = P1, ...).
+
+        With a transport correction it is always 2: the P1 data are needed to
+        build the transport-corrected P0 cross sections. Otherwise it is the
+        ``anisotropy_level`` of the self-shielding step.
+        """
+        if self.has_transport_correction():
+            return 2
+        ssh = self.get_self_shielding_steps()
+        return ssh[0].anisotropy_level if ssh else 1
+
+    def tracking_anisotropy_level(self):
+        """``ANIS`` value of the tracking (``SALT:``) of every self-shielding
+        and flux step.
+
+        With a transport correction it is always 1: the corrected P0 cross
+        sections are used with isotropic scattering. Otherwise it equals
+        :meth:`library_anisotropy_level`.
+        """
+        return 1 if self.has_transport_correction() else self.library_anisotropy_level()
 
     # ------------------------------------------------------------------
     # Branch / output helpers

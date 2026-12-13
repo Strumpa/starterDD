@@ -1037,11 +1037,7 @@ class DragonCase:
             proc.add_seq_binary(trkfil)
 
         # --- Variables ---
-        if hasattr(ssh_step, "lib_anisotropy_level"):
-            aniso = ssh_step.lib_anisotropy_level
-        else:
-            aniso = ssh_step.anisotropy_level
-        print(f"ssh_step anisotropy level = {aniso}")
+        aniso = scheme.library_anisotropy_level()
         proc.add_variable("o_anis", "INTEGER", aniso)
         proc.add_variable(
             "name_compo", "STRING",
@@ -1239,10 +1235,7 @@ class DragonCase:
             proc.add_seq_binary(trkfil)
 
         # --- Variables ---
-        if hasattr(ssh_step, "lib_anisotropy_level"):
-            aniso = ssh_step.lib_anisotropy_level
-        else:
-            aniso = ssh_step.anisotropy_level
+        aniso = scheme.library_anisotropy_level()
         proc.add_variable("o_anis", "INTEGER", aniso)
         proc.add_variable(
             "name_compo", "STRING",
@@ -1654,10 +1647,7 @@ class DragonCase:
             proc.add_seq_binary(trkfil)
 
         # --- Variables ---
-        if hasattr(ssh_step, "lib_anisotropy_level"):
-            aniso = ssh_step.lib_anisotropy_level
-        else:
-            aniso = ssh_step.anisotropy_level
+        aniso = scheme.library_anisotropy_level()
         proc.add_variable("o_anis", "INTEGER", aniso)
         proc.add_variable("name_compo", "STRING",
                           f"_CPO_{self.case_name}")
@@ -1861,10 +1851,7 @@ class DragonCase:
             proc.add_seq_binary(trkfil)
 
         # --- Variables ---
-        if hasattr(ssh_step, "lib_anisotropy_level"):
-            aniso = ssh_step.lib_anisotropy_level
-        else:
-            aniso = ssh_step.anisotropy_level
+        aniso = scheme.library_anisotropy_level()
         proc.add_variable("o_anis", "INTEGER", aniso)
         proc.add_variable("name_compo", "STRING",
                           f"_CPO_{self.case_name}")
