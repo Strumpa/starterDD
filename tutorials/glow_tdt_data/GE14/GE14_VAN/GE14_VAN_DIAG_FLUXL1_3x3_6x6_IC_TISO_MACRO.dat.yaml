@@ -1,0 +1,37 @@
+# Written by starterDD with the TDT file; do not edit.
+file: GE14_VAN_DIAG_FLUXL1_3x3_6x6_IC_TISO_MACRO.dat
+sha256: 1bfe73dc41ab88d023f43bfae90fe4bc2c82a721ec651580811a5c117a73652f
+generated: '2026-12-14T00:12:05'
+generator:
+  glow_builder: {sources: 5b60c511d98f0849}
+  glow: {version: 1.1.0, sources: d8b24a91eb2327e5}
+signature:
+  hash: 12fdb45b09baead4fc1f61445a1db96720716f6c51d947ea29ac81c7ddf8209c
+  geometry: 844436a1fa18ecfcbf8dfa789d544a8bd93aa02982752be2b87b8bf630b578a9
+  materials: {ROD1: UOX16, ROD2: UOX28, ROD3: UOX32, ROD4: UOX36, ROD5: UOX40, ROD6: UOX44, ROD6H: UOX44Gd6, ROD7: UOX49, ROD7G: UOX49Gd8, ROD7H: UOX49Gd6}
+  step:
+    spatial_method: IC
+    tracking: TISO
+    mix_numbering_strategy: by_pin
+    radial_scheme: Santamarina
+    radial_params: {}
+    radial_overrides: {}
+    export_macros: true
+    sectorization:
+      vanished_rods:
+        base_radius: null
+        radial_splits: 2
+        sectors: [1, 1, 1]
+        angles: [0, 0, 0]
+      windmill: true
+    macro_assignment:
+    - [MACRO01, MACRO01, MACRO02, MACRO02, MACRO02, MACRO03, MACRO03, MACRO03, MACRO04, MACRO04]
+    - [MACRO01, MACRO01, MACRO02, MACRO02, MACRO02, MACRO03, MACRO03, MACRO03, MACRO04, MACRO04]
+    - [MACRO05, MACRO05, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO08, MACRO08]
+    - [MACRO05, MACRO05, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO08, MACRO08]
+    - [MACRO05, MACRO05, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO08, MACRO08]
+    - [MACRO09, MACRO09, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO12, MACRO12]
+    - [MACRO09, MACRO09, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO12, MACRO12]
+    - [MACRO09, MACRO09, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO06, MACRO12, MACRO12]
+    - [MACRO13, MACRO13, MACRO14, MACRO14, MACRO14, MACRO15, MACRO15, MACRO15, MACRO16, MACRO16]
+    - [MACRO13, MACRO13, MACRO14, MACRO14, MACRO14, MACRO15, MACRO15, MACRO15, MACRO16, MACRO16]

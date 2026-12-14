@@ -58,6 +58,7 @@ Examples are available in the tutorials/ folder. Without options they only gener
 - AT10_4x4_code_to_code : small Dragon / Serpent2 study, AT10 4x4 sub-assembly at 0, 40 and 80 % void.
 - code_to_code_study : Dragon / Serpent2 study of the GE14 lattices (DOM, DOM-C, VAN). Existing runs can be imported, see docs/imports.example.yaml.
 - import_existing_runs : compare Dragon and Serpent2 runs that you already have, without running them again.
+- generate_tdt_files : generate the missing TDT files of a study with glow, in SALOME.
 - post_treatment_code_to_code : post-treatment of existing Dragon and Serpent2 results.
 
 # References

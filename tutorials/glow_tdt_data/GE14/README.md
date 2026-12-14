@@ -20,4 +20,9 @@ Generated on 2026-12-12 with glow in SALOME. Changing the geometry, the radii,
 the sectorization or the macros of a step requires new files. With another glow
 version, the elements may come in a different order for the same geometry.
 
+Each file has a record, `<file>.yaml`: the geometry and the parameters that it was
+made for, and the glow version. `python -m starterDD.Workflow STUDY.yaml tdt` uses
+it to check the files against the schemes. To generate files, see
+`tutorials/generate_tdt_files.py`.
+
 `SHA256SUMS` lists the checksums: `sha256sum -c SHA256SUMS`.

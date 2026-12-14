@@ -620,6 +620,20 @@ def add_vanished_rods_to_lattice(lattice, assembly_model, calculation_step=None)
     return lattice
 
 
+def clear_salome_study():
+    """
+    Remove every object from the current SALOME study.
+
+    SALOME keeps all the shapes built in a session: about 0.7 GB per GE14 IC
+    geometry and 1.5 GB per MOC one. Clearing the study lets the next geometry
+    reuse that memory.
+    """
+    import salome
+    salome.myStudy.Clear()
+    salome.myStudy.Init()
+    update_salome_study()
+
+
 def export_glow_geom(output_path, output_file_name, assembly_universe, symmetry_type, tracking_option, export_macro=False):
     """
     Export the geometry of the lattice to a TDT file for GLOW simulation.

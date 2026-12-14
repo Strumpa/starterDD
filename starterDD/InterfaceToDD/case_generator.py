@@ -32,30 +32,28 @@ from ..GeometryAnalysis.tdt_parser import (
     read_material_mixture_indices_from_tdt_file,
 )
 
+from .tdt_files import (
+    tdt_signature, tdt_step_filename, tdt_step_name, write_tdt_record,
+)
+
+import copy
 import os
+import shutil
+import tempfile
 
 # Optional glow dependency — only needed when call_glow=True.
 # glow requires the SALOME platform (typically run via Docker).
 try:
     from ..GeometryBuilder.glow_builder import (
         build_full_assembly_geometry,
+        clear_salome_study,
+        is_gui_available,
     )
     from glow.support.types import GeometryType, PropertyType
     GLOW_AVAILABLE = True
     
 except ImportError:
     GLOW_AVAILABLE = False
-
-
-def tdt_step_name(tdt_base_name, step):
-    """TDT name of a trackable step, without the tracking suffix (glow adds it)."""
-    return f"{tdt_base_name}_{step.tdt_file_id or step.name}_{step.spatial_method}"
-
-
-def tdt_step_filename(tdt_base_name, step):
-    """Name of the TDT file that a trackable step reads."""
-    return (f"{tdt_step_name(tdt_base_name, step)}_{step.tracking}"
-            + ("_MACRO" if step.export_macros else "") + ".dat")
 
 
 class DragonCase:
@@ -605,6 +603,95 @@ class DragonCase:
     # Main entry point
     # -----------------------------------------------------------
 
+    def _load_scheme(self):
+        if isinstance(self.calc_scheme_yaml, str):
+            return DragonCalculationScheme.from_yaml(self.calc_scheme_yaml)
+        return self.calc_scheme_yaml
+
+    @staticmethod
+    def _apply_ssh_radii(scheme, assembly):
+        """Apply the radii of the (first) self-shielding step, which define
+        the fuel mixtures, and return that step."""
+        ssh_steps = scheme.get_self_shielding_steps()
+        if not ssh_steps:
+            raise RuntimeError(
+                "Scheme must have at least one "
+                "self_shielding step."
+            )
+        ssh_steps[0].apply_radii(assembly)
+        return ssh_steps[0]
+
+    # -----------------------------------------------------------
+    # TDT generation (glow)
+    # -----------------------------------------------------------
+
+    def _export_step_tdt(self, assembly, step, folder):
+        """Build the geometry of *step* with glow and write its TDT file and
+        record in *folder*. The mix numbering strategy of the step must
+        already be applied to *assembly*. Returns the path of the file."""
+        if not GLOW_AVAILABLE:
+            raise ImportError(
+                "glow is not importable, so TDT files cannot be generated. "
+                "glow requires the SALOME platform (typically run via Docker)."
+            )
+        signature = tdt_signature(self.geom_yaml, self.mats_yaml, step)
+        target = os.path.join(folder, tdt_step_filename(self.tdt_base_name, step))
+        os.makedirs(folder, exist_ok=True)
+        # Written aside, then moved: an interrupted export leaves no partial file.
+        tmp = tempfile.mkdtemp(prefix=".tdt_", dir=folder)
+        try:
+            build_full_assembly_geometry(
+                assembly_model=assembly,
+                # glow_builder resolves some options in place: keep the scheme intact
+                calculation_step=copy.deepcopy(step),
+                output_path=tmp,
+                output_file_name=tdt_step_name(self.tdt_base_name, step),
+            )
+            os.replace(os.path.join(tmp, os.path.basename(target)), target)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        write_tdt_record(target, signature)
+        return target
+
+    def export_tdt_files(self, steps=None, folder=None, keep_study=None):
+        """Generate TDT files with glow, without the CLE2000 procedures.
+
+        Parameters
+        ----------
+        steps : iterable of str or None
+            Names of the trackable steps to export (default: all).
+        folder : str or None
+            Output folder (default: ``tdt_path``). Existing files are replaced.
+        keep_study : bool or None
+            Keep the geometries in the SALOME study, to inspect them, or clear
+            the study after each file, which frees its memory. Default: keep
+            them if SALOME has its graphical interface, else clear.
+
+        Returns
+        -------
+        dict
+            ``{step name: path of the TDT file}``
+        """
+        scheme = self._load_scheme()
+        trackable = scheme.get_trackable_steps()
+        names = [s.name for s in trackable]
+        wanted = set(names if steps is None else steps)
+        if wanted - set(names):
+            raise KeyError(f"Unknown step(s) {sorted(wanted - set(names))}; known {names}.")
+        assembly, _ = self._build_assembly_model()
+        self._apply_ssh_radii(scheme, assembly)
+        written = {}
+        for step in trackable:
+            # Also for the steps that are not exported: the numbering of a step
+            # starts from the one of the step before.
+            assembly.apply_mix_numbering_strategy(step.mix_numbering_strategy)
+            if step.name in wanted:
+                written[step.name] = self._export_step_tdt(
+                    assembly, step, str(folder or self.tdt_path))
+                if not (is_gui_available() if keep_study is None else keep_study):
+                    clear_salome_study()
+        return written
+
     def generate_cle2000_procedures(self):
         """Generate all CLE2000 files for the case.
 
@@ -619,12 +706,7 @@ class DragonCase:
             self.draglib_name_to_alias.values()
         )[0]
         # 1. Load scheme
-        if isinstance(self.calc_scheme_yaml, str):
-            scheme = DragonCalculationScheme.from_yaml(
-                self.calc_scheme_yaml
-            )
-        else:
-            scheme = self.calc_scheme_yaml
+        scheme = self._load_scheme()
         self.scheme = scheme
         # Selective outputs must match branch values, otherwise their
         # CLE2000 guard never fires and they are silently missing.
@@ -636,14 +718,7 @@ class DragonCase:
         self.assembly = assembly
 
         # 3. Apply the SSH step radii & number fuel mixes
-        ssh_steps = scheme.get_self_shielding_steps()
-        if not ssh_steps:
-            raise RuntimeError(
-                "Scheme must have at least one "
-                "self_shielding step."
-            )
-        ssh_step = ssh_steps[0]
-        ssh_step.apply_radii(assembly)
+        ssh_step = self._apply_ssh_radii(scheme, assembly)
 
         # Apply initial mix numbering strategy from SSH step to establish baseline
         # This ensures the assembly has a consistent starting state before per-step processing
@@ -665,19 +740,7 @@ class DragonCase:
 
             # 4a. Optionally build geometry with glow
             if self.call_glow:
-                if not GLOW_AVAILABLE:
-                    raise ImportError(
-                        "call_glow=True but glow is not "
-                        "importable.  glow requires the "
-                        "SALOME platform (typically run "
-                        "via Docker)."
-                    )
-                assembly_universe = build_full_assembly_geometry(
-                    assembly_model=assembly,
-                    calculation_step=step,
-                    output_path=self.tdt_path,
-                    output_file_name=tdt_file_name,
-                )
+                self._export_step_tdt(assembly, step, self.tdt_path)
 
             # 4b. Read TDT and enforce material indices for THIS step
             #     This records the TDT-assigned indices in the step's state history
