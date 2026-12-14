@@ -43,6 +43,11 @@ SYM_TO_LAYOUT_AND_BOUNDARY = {
                             "TSPC": {"layout": LayoutGeometryType.RECTANGLE_EIGHT, "boundary": "AXIAL_SYMMETRY"}},
 }
 
+#: Strips around the lattice thinner than this (cm) do not exist: the lattice
+#: reaches the edge of the assembly (no water gap, no channel box).
+ZERO_WIDTH = 1e-7
+
+
 def make_grid_faces(parent: Rectangle, nx: int, ny: int):
     """
     Create a regular nx by ny grid of faces within the given parent rectangle, returning a list of the created faces.
@@ -3066,6 +3071,12 @@ def build_assembly_with_macros(assembly_model, calculation_step, center=None):
     y0 = translation_y if translation_y != 0.0 else (ap - lattice_pitch_y) / 2.0
     x1 = x0 + lattice_pitch_x
     y1 = y0 + lattice_pitch_y
+    if min(x0, y0, ap - x1, ap - y1) < -ZERO_WIDTH:
+        raise ValueError(
+            f"{assembly_model.name}: the lattice ({lattice_pitch_x:g} x {lattice_pitch_y:g} cm) "
+            f"does not fit in the assembly pitch ({ap:g} cm). Check 'assembly_pitch' and "
+            "'pin_pitch' in the geometry file."
+        )
 
     # ======================================================================
     # STEP 7: channel box tratment : generate MACRO rectangles
@@ -3090,6 +3101,9 @@ def build_assembly_with_macros(assembly_model, calculation_step, center=None):
     print(f"\n=== Creating Layer-Aware MACRO Regions ===")
     for region_name, rect_params in macro_rects.items():
         macro_name, height, width, rect_center, rounded = rect_params
+        # Lattice without water gap nor channel box on this side: nothing to add
+        if height <= ZERO_WIDTH or width <= ZERO_WIDTH:
+            continue
 
         # Create Rectangle geometry for this MACRO
         print(f"\nProcessing Region '{region_name}', assiciated with MACRO '{macro_name}' with center {rect_center}, height {height}, width {width}")
