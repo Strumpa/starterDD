@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from starterDD.DDModel.DragonCalculationScheme import DragonCalculationScheme
+from starterDD.DDModel.helpers import associate_material_to_rod_ID
 from starterDD.InterfaceToDD import case_generator
 from starterDD.InterfaceToDD.tdt_files import (TDT_DEFINING_KEYS, read_tdt_record,
                                                signature_differences, tdt_record_path,
@@ -87,6 +88,21 @@ def test_signature_ignores_comments_and_compositions(scheme, tmp_path):
     data["PIN_GEOMETRY"]["clad_radius"] += 0.001
     geom.write_text(yaml.safe_dump(data))
     assert _hash(scheme, "SSH", geom=geom) != _hash(scheme, "SSH")
+
+
+@pytest.mark.parametrize("lattice", ["PSZ", "PSZ-C"])
+def test_psz_geometries(lattice):
+    """Full-length GE14 lattice: 92 fuel rods with a material each; the
+    controlled one only adds the control cross."""
+    path = ASSEMBLY / f"GEOM_GE14_{lattice}_DIAG.yaml"
+    geom = yaml.safe_load(path.read_text())
+    rods = [r for row in geom["ASSEMBLY_GEOMETRY"]["lattice_description"] for r in row]
+    assert sum(r != "WROD" for r in rods) == 92
+    names = associate_material_to_rod_ID(str(MATS), str(path))
+    assert set(rods) - {"WROD"} <= set(names)
+    assert ("CONTROL_CROSS_GEOMETRY" in geom) == (lattice == "PSZ-C")
+    base = yaml.safe_load((ASSEMBLY / "GEOM_GE14_PSZ_DIAG.yaml").read_text())
+    assert {k: v for k, v in geom.items() if k != "CONTROL_CROSS_GEOMETRY"} == base
 
 
 # ── records ────────────────────────────────────────────────────────────────
