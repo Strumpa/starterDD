@@ -9,7 +9,9 @@ A :class:`CodeToCodeStudy` is the product
   base schemes of GE14 DOM, DOM-C and VAN differ by their meshing);
 - a **variant** is a set of step changes applied to every assembly's base
   scheme (``DragonCalculationScheme.set_step``), e.g. another SSH macro
-  grouping or another L1 method;
+  grouping or another L1 method. It cannot add or remove a step: a scheme of
+  another structure (1L instead of 2L) belongs to another study, which can
+  share the Serpent2 references (``references_root``);
 - a **condition** (``HZP``, ``HFP``) is a set of branch values: the coolant
   statepoints with their exact benchmark isotopics
   (``with_coolant_statepoints``), the fuel and coolant temperatures.
@@ -57,7 +59,8 @@ Command line (one case per cluster job)::
 
     python -m starterDD.Workflow STUDY.yaml status
     python -m starterDD.Workflow STUDY.yaml vars       # ${NAME} values and their source
-    python -m starterDD.Workflow STUDY.yaml tdt        # TDT files: present / missing
+    python -m starterDD.Workflow STUDY.yaml tdt        # TDT files: present, missing, wrong geometry
+    python -m starterDD.Workflow STUDY.yaml tdt --generate --dry-run   # in SALOME, without --dry-run
     python -m starterDD.Workflow STUDY.yaml run --assembly GE14_DOM --condition HFP --threads 10
     python -m starterDD.Workflow STUDY.yaml import-dragon --from RUNS.yaml    # or: existing COMPOs
     python -m starterDD.Workflow STUDY.yaml serpent           # write Serpent2 inputs
@@ -217,6 +220,15 @@ class StudyAssembly:
 @dataclass
 class StudyVariant:
     """Changes of the scheme steps shared by every assembly.
+
+    The changes are merged into each assembly's base scheme
+    (``DragonCalculationScheme.set_step``): nested blocks such as
+    ``sectorization`` key by key, so a lattice keeps the sub-blocks the
+    variant does not give. A block for rods that a lattice does not have
+    (``vanished_rods``) is ignored there. A variant cannot add or remove a
+    step: a scheme of another structure (1L instead of 2L) is the base scheme
+    of another study. Such studies can share their Serpent2 references
+    (``references_root``).
 
     Args:
         name: Folder label, e.g. ``"2L_PT3x3_IC3x3_6x6"``.
@@ -400,9 +412,16 @@ class StudyCase:
     @property
     def tdt_files(self) -> Dict[str, Path]:
         """``{step: TDT file it reads}`` (the files may not exist)."""
-        from ..InterfaceToDD.case_generator import tdt_step_filename
+        from ..InterfaceToDD.tdt_files import tdt_step_filename
         base = self.assembly.tdt_base_name or self.case_name
         return {s.name: self.assembly.tdt_path / tdt_step_filename(base, s)
+                for s in self.scheme.get_trackable_steps()}
+
+    @property
+    def tdt_signatures(self) -> Dict[str, dict]:
+        """``{step: signature}``: the geometry that each TDT file must contain."""
+        from ..InterfaceToDD.tdt_files import tdt_signature
+        return {s.name: tdt_signature(self.assembly.geometry, self.assembly.materials, s)
                 for s in self.scheme.get_trackable_steps()}
 
     def tdt_hashes(self) -> Dict[str, str]:
@@ -705,7 +724,10 @@ class CodeToCodeStudy:
         dragon_executable: Default ``$dragon_exec`` / ``$DRAGON_EXEC``.
         num_threads: OpenMP threads of each DRAGON run.
         references_root: Serpent reference registry, default
-            ``<study>/references``. Several studies may share one.
+            ``<study>/references``. Several studies may share one if they
+            have the same assemblies, statepoints, library and
+            *reference_spec*: each reference is then written and run once,
+            and the other studies find it (``exists, kept``).
         serpent_settings: ``S2_Settings`` attributes of generated references
             (``acelib``, ``neutrons_per_cycle``, ``active_cycles``...).
         serpent_executable: Serpent2 executable of :meth:`run_serpent`;
@@ -1043,37 +1065,141 @@ class CodeToCodeStudy:
 
     def tdt_files(self, assemblies=None, variants=None, conditions=None) -> List[Dict[str, Any]]:
         """The TDT files that the selected cases read, each one once:
-        ``{path, exists, used_by: ["<assembly>/<variant>:<step>", ...]}``."""
+        ``{path, exists, state, differs, used_by: ["<assembly>/<variant>:<step>", ...]}``.
+
+        *state* is the one of :func:`~starterDD.InterfaceToDD.tdt_files.tdt_state`,
+        or ``conflict`` when the cases need different geometries under that
+        name. *differs* names what does not match."""
+        from ..InterfaceToDD.tdt_files import (read_tdt_record, signature_differences,
+                                               tdt_state)
         rows: Dict[Path, Dict[str, Any]] = {}
+        seen = set()
         for case in self.cases(assemblies, variants, conditions):
+            if (case.assembly.name, case.variant.name) in seen:     # conditions share the files
+                continue
+            seen.add((case.assembly.name, case.variant.name))
+            signatures = case.tdt_signatures
             for step, f in case.tdt_files.items():
-                row = rows.setdefault(f, {"path": f, "exists": f.exists(), "used_by": []})
+                sig = signatures[step]
                 user = f"{case.assembly.name}/{case.variant.name}:{step}"
-                if user not in row["used_by"]:          # conditions share the files
-                    row["used_by"].append(user)
+                row = rows.get(f)
+                if row is None:
+                    state = tdt_state(f, sig)
+                    old = read_tdt_record(f)["signature"] if state == "mismatch" else sig
+                    rows[f] = {"path": f, "exists": f.exists(), "state": state,
+                               "differs": signature_differences(old, sig),
+                               "signature": sig, "used_by": [user]}
+                    continue
+                row["used_by"].append(user)
+                if sig["hash"] != row["signature"]["hash"]:
+                    row["state"] = "conflict"
+                    row["differs"] = signature_differences(row["signature"], sig)
         return list(rows.values())
 
     def print_tdt_files(self, assemblies=None, variants=None, conditions=None) -> bool:
-        """Print :meth:`tdt_files`; True if none is missing."""
+        """Print :meth:`tdt_files`; True if every file is there and none is
+        known to be wrong."""
         rows = self.tdt_files(assemblies, variants, conditions)
         folder = None
         for r in rows:
             if r["path"].parent != folder:
                 folder = r["path"].parent
                 print(folder)
-            print(f"  {'ok     ' if r['exists'] else 'MISSING'}  {r['path'].name}")
-            print(f"           {', '.join(r['used_by'])}")
+            state = r["state"] if r["state"] in ("ok", "unrecorded") else r["state"].upper()
+            print(f"  {state:<10}  {r['path'].name}")
+            print(f"              {', '.join(r['used_by'])}")
+            if r["differs"]:
+                print(f"              differs in: {', '.join(r['differs'])}")
+        states = [r["state"] for r in rows]
         n = sum(not r["exists"] for r in rows)
         print(f"{len(rows) - n} of {len(rows)} TDT files present")
         if n:
-            print("Missing files are generated with glow, in SALOME (DragonCase(call_glow=True)), "
-                  "and must have these names. If they are elsewhere, change 'tdt_path:'.")
-        return n == 0
+            print("Missing files are generated by `tdt --generate` with glow, in SALOME "
+                  "(tutorials/generate_tdt_files.py). If they are elsewhere, change "
+                  "'tdt_path:'.")
+        if "unrecorded" in states:
+            print("unrecorded: no record of the geometry, so it is not checked.")
+        if "edited" in states:
+            print("EDITED: the content changed since the file was generated.")
+        if "mismatch" in states:
+            print("MISMATCH: made for other parameters than those of the scheme. Give the "
+                  "step another tdt_file_id, or replace the file (tdt --generate --force).")
+        if "conflict" in states:
+            print("CONFLICT: variants that need different geometries read the same file. "
+                  "Give their steps different tdt_file_id.")
+        return not set(states) & {"missing", "edited", "mismatch", "conflict"}
+
+    def generate_tdt_files(self, assemblies=None, variants=None, conditions=None,
+                           force: bool = False, into: Optional[PathLike] = None,
+                           dry_run: bool = False,
+                           keep_study: Optional[bool] = None) -> List[Dict[str, Any]]:
+        """Generate the missing TDT files with glow (in SALOME), with their
+        records. No DRAGON procedure is written.
+
+        Files that exist are kept, unless *force*. With *into*, every selected
+        file is generated in ``<into>/<assembly>/`` instead and compared with
+        the current one, which is not touched. *dry_run* only lists the files.
+
+        *keep_study*: keep the geometries in the SALOME study for inspection
+        (``True``) or clear it after each file to free the memory (``False``).
+        By default they are kept only with the graphical interface of SALOME.
+
+        Returns one row per file: ``{path, step, result}``, *result* being
+        ``planned``, ``generated``, ``identical`` or ``different`` (from the
+        file that existed).
+        """
+        from ..InterfaceToDD.tdt_files import file_sha256
+        rows = self.tdt_files(assemblies, variants, conditions)
+        conflicts = [r for r in rows if r["state"] == "conflict"]
+        if conflicts:
+            raise ValueError("Variants need different geometries in the same TDT file; give "
+                             "their steps different tdt_file_id:\n" + "\n".join(
+                                 f"  {r['path'].name}: {', '.join(r['used_by'])} "
+                                 f"(differ in {', '.join(r['differs'])})" for r in conflicts))
+        todo = {r["path"] for r in rows if force or into is not None or not r["exists"]}
+        out: List[Dict[str, Any]] = []
+        for case in self.cases(assemblies, variants, conditions):
+            files = {step: f for step, f in case.tdt_files.items() if f in todo}
+            if not files:
+                continue
+            todo -= set(files.values())
+            folder = case.assembly.tdt_path if into is None else Path(into) / case.assembly.name
+            if dry_run:
+                out += [{"path": folder / f.name, "step": step, "result": "planned"}
+                        for step, f in files.items()]
+                continue
+            before = {step: file_sha256(f) for step, f in files.items() if f.exists()}
+            written = self.dragon_case(case).export_tdt_files(
+                steps=list(files), folder=folder, keep_study=keep_study)
+            self._hashes.clear()                    # cached hashes of the replaced files
+            for step, path in written.items():
+                result = ("generated" if step not in before else
+                          "identical" if file_sha256(path) == before[step] else "different")
+                out.append({"path": Path(path), "step": step, "result": result})
+        for r in out:                               # last: glow prints a lot
+            print(f"[tdt] {r['result']:<10} {r['path']}")
+        if not out:
+            print("[tdt] every TDT file is present, nothing to generate")
+        return out
+
+    def _check_tdt_records(self, case: StudyCase) -> None:
+        """Warn when a TDT file is known not to be the one the scheme needs."""
+        from ..InterfaceToDD.tdt_files import tdt_state
+        signatures = case.tdt_signatures
+        for step, f in case.tdt_files.items():
+            state = tdt_state(f, signatures[step])
+            if state in ("mismatch", "edited"):
+                warnings.warn(f"{case.key}, step {step}: {f.name} "
+                              + ("was generated for other parameters than those of the scheme"
+                                 if state == "mismatch" else
+                                 "changed since it was generated")
+                              + "; see the `tdt` command.", stacklevel=2)
 
     def _generate_case(self, case: StudyCase):
         case.directory.mkdir(parents=True, exist_ok=True)
         rec = case.record
         keep_status = case.status == "completed"
+        self._check_tdt_records(case)
         dc = self.dragon_case(case)
         dc.generate_cle2000_procedures()
         case.scheme.to_yaml(case.directory / SCHEME_FILE,
@@ -2160,6 +2286,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     help="OpenMP threads of DRAGON (run) or Serpent2 (run-serpent)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="re-generate / re-run / overwrite")
+    ap.add_argument("--generate", action="store_true",
+                    help="tdt: generate the missing files with glow (in SALOME); with "
+                         "--dry-run, list them")
+    study_opt = ap.add_mutually_exclusive_group()
+    study_opt.add_argument("--keep-study", dest="keep_study", action="store_true", default=None,
+                           help="tdt --generate: keep the geometries in the SALOME study to "
+                                "inspect them (default with the graphical interface)")
+    study_opt.add_argument("--clear-study", dest="keep_study", action="store_false",
+                           help="tdt --generate: clear the SALOME study after each file to "
+                                "free the memory (default without interface)")
+    ap.add_argument("--into", default=None, metavar="DIR",
+                    help="tdt --generate: generate every file in DIR and compare with the "
+                         "current ones")
     ap.add_argument("--set", action="append", default=[], metavar="VAR=VALUE",
                     help="value of a ${VAR} of the study file")
     ap.add_argument("--site", default=None, metavar="PATH",
@@ -2172,6 +2311,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     a = ap.parse_args(argv)
     if a.imports and a.command not in ("import-serpent", "import-dragon"):
         ap.error("--from is for import-serpent and import-dragon")
+    if a.generate and a.command != "tdt":
+        ap.error("--generate is for tdt")
+    if a.into and not a.generate:
+        ap.error("--into is for tdt --generate")
+    if a.keep_study is not None and not a.generate:
+        ap.error("--keep-study and --clear-study are for tdt --generate")
     variables = dict(s.split("=", 1) for s in a.set)
     site = False if a.site in ("none", "") else a.site
     if a.command == "vars":
@@ -2181,6 +2326,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     study = CodeToCodeStudy.from_yaml(a.study_yaml, variables=variables, site=site,
                                       codes=a.command != "tdt")
     sel = dict(assemblies=a.assembly, variants=a.variant, conditions=a.condition)
+    if a.generate:
+        try:
+            study.generate_tdt_files(force=a.force, into=a.into, dry_run=a.dry_run,
+                                     keep_study=a.keep_study, **sel)
+        except (ImportError, ValueError) as exc:
+            print(exc)
+            return 1
+        return 0
     if a.command == "tdt":
         return 0 if study.print_tdt_files(**sel) else 1
     if a.command == "status":

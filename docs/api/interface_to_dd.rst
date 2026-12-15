@@ -12,6 +12,11 @@ calculation scheme.
 
 .. automodule:: starterDD.InterfaceToDD.case_generator
 
+TDT files
+---------
+
+.. automodule:: starterDD.InterfaceToDD.tdt_files
+
 Dragon module calls
 -------------------
 

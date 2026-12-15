@@ -1,0 +1,43 @@
+# Written by starterDD with the TDT file; do not edit.
+file: GE14_DOM_DIAG_FLUXL2_8_sectors_8_subd_water_rod_30_8_moder_2_sp_wrc_MOC_TSPC.dat
+sha256: f9d307fa7fa7b3c42c7083be5fb919b74bac6377eb930d463136010b76856b52
+generated: '2026-12-14T00:01:50'
+generator:
+  glow_builder: {sources: 5b60c511d98f0849}
+  glow: {version: 1.1.0, sources: d8b24a91eb2327e5}
+signature:
+  hash: b1716ad39eba4f1da8cb0e0d41bff38ae19a656081559be2fa1e09e0bf549cc7
+  geometry: 23189cf44e3193e903e7ce1a9fd0e16018a41a679a02d008dfb5a7aad373c8c7
+  materials: {ROD1: UOX16, ROD2: UOX28, ROD3: UOX32, ROD4: UOX36, ROD5: UOX40, ROD5G: UOX40Gd8, ROD6: UOX44, ROD6H: UOX44Gd6, ROD6K: UOX44Gd3, ROD7: UOX49, ROD7G: UOX49Gd8, ROD7H: UOX49Gd6}
+  step:
+    spatial_method: MOC
+    tracking: TSPC
+    mix_numbering_strategy: by_pin
+    radial_scheme: Santamarina
+    radial_params: {}
+    radial_overrides: {}
+    export_macros: false
+    sectorization:
+      fuel_pins:
+        sectors: [8, 8, 8, 8, 8, 8, 8]
+        angles: [22.5, 22.5, 22.5, 22.5, 22.5, 22.5, 22.5]
+      Gd_pins:
+        sectors: [8, 8, 8, 8, 8, 8, 8, 8, 8]
+        angles: [22.5, 22.5, 22.5, 22.5, 22.5, 22.5, 22.5, 22.5, 22.5]
+      water_rods:
+        sectors: [16, 16, 16]
+        angles: [0, 0, 0]
+        additional_radial_splits_in_moderator: 8
+        subdivisions_coolant_corners: 2
+      windmill: true
+    box_discretization:
+      enabled: true
+      corner_splits: [8, 8]
+      gap_splits: [30, 8]
+      gap_wide_splits: null
+      gap_narrow_splits: null
+      wide_wide_corner_splits: null
+      narrow_narrow_corner_splits: null
+      mixed_corner_splits: null
+      reassign_materials: false
+      control_cross_submesh: false
