@@ -94,6 +94,14 @@ were made for other parameters than those of the scheme:
 
 Missing files are generated in SALOME with ``tutorials/generate_tdt_files.py``.
 
+A study is the product of assemblies, variants and conditions. A variant changes
+settings of the scheme steps, such as a macro grouping or a sectorization, for
+every assembly. It cannot add or remove a step: a scheme of another structure,
+for example a single flux level instead of two, is the base scheme of another
+study. Studies with the same assemblies, statepoints and Serpent2 detectors can
+share their references with ``serpent: references_root:``, so that each reference
+is run once.
+
 Existing Dragon and Serpent2 runs can be imported instead of being run again, see
 ``tutorials/import_existing_runs.py`` and ``docs/imports.example.yaml``.
 

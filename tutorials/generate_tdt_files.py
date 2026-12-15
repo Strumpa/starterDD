@@ -8,16 +8,26 @@ In the Python console of SALOME (graphical interface), from GLOW_DIR::
 
     exec(open("starterDD/tutorials/generate_tdt_files.py").read())
 
-Without the graphical interface, with a Docker image of SALOME (``--user`` may
-be needed for the files to belong to you)::
+Without the graphical interface, with a Docker image of SALOME::
 
     docker run --rm -v GLOW_DIR:/work -w /work --entrypoint salome IMAGE \\
         -t starterDD/tutorials/generate_tdt_files.py args:STUDY.yaml,--assembly,GE14_VAN
 
+The script and ``args:`` are two separate words; the arguments after ``args:``
+are separated by commas, without spaces. STUDY.yaml is a path inside the
+container: a study of another repository must be under GLOW_DIR (for example
+``glow_data/studies/...``) or mounted too. Only the TDT folders of the study need
+to be writable, so GLOW_DIR can be mounted read-only (``:ro``) with each TDT
+folder mounted again on top of it, writable. Do not pass ``--user`` with the
+``simvia`` images: their Python packages are installed for the user of the image,
+and are no longer found (``No module named 'shapely'``).
+
 The arguments are those of ``python -m starterDD.Workflow STUDY.yaml tdt
---generate``. Useful ones: ``--assembly NAME``, ``--dry-run``, ``--force``
-(replace existing files) and ``--into DIR`` (generate every file in DIR and
-compare with the current ones, which are kept).
+--generate``. Useful ones: ``--assembly NAME``, ``--dry-run`` (list the files
+that would be generated), ``--force`` (replace existing files) and ``--into DIR``
+(generate **every** file of the study in DIR, the existing ones included, and
+compare them with the current ones, which are kept). Without ``--force`` or
+``--into`` only the missing files are generated.
 
 Memory: SALOME keeps every geometry that it builds, 0.7 to 1.5 GB per GE14 file.
 With the graphical interface they stay in the study, to inspect the macros and the

@@ -9,7 +9,9 @@ A :class:`CodeToCodeStudy` is the product
   base schemes of GE14 DOM, DOM-C and VAN differ by their meshing);
 - a **variant** is a set of step changes applied to every assembly's base
   scheme (``DragonCalculationScheme.set_step``), e.g. another SSH macro
-  grouping or another L1 method;
+  grouping or another L1 method. It cannot add or remove a step: a scheme of
+  another structure (1L instead of 2L) belongs to another study, which can
+  share the Serpent2 references (``references_root``);
 - a **condition** (``HZP``, ``HFP``) is a set of branch values: the coolant
   statepoints with their exact benchmark isotopics
   (``with_coolant_statepoints``), the fuel and coolant temperatures.
@@ -218,6 +220,15 @@ class StudyAssembly:
 @dataclass
 class StudyVariant:
     """Changes of the scheme steps shared by every assembly.
+
+    The changes are merged into each assembly's base scheme
+    (``DragonCalculationScheme.set_step``): nested blocks such as
+    ``sectorization`` key by key, so a lattice keeps the sub-blocks the
+    variant does not give. A block for rods that a lattice does not have
+    (``vanished_rods``) is ignored there. A variant cannot add or remove a
+    step: a scheme of another structure (1L instead of 2L) is the base scheme
+    of another study. Such studies can share their Serpent2 references
+    (``references_root``).
 
     Args:
         name: Folder label, e.g. ``"2L_PT3x3_IC3x3_6x6"``.
@@ -713,7 +724,10 @@ class CodeToCodeStudy:
         dragon_executable: Default ``$dragon_exec`` / ``$DRAGON_EXEC``.
         num_threads: OpenMP threads of each DRAGON run.
         references_root: Serpent reference registry, default
-            ``<study>/references``. Several studies may share one.
+            ``<study>/references``. Several studies may share one if they
+            have the same assemblies, statepoints, library and
+            *reference_spec*: each reference is then written and run once,
+            and the other studies find it (``exists, kept``).
         serpent_settings: ``S2_Settings`` attributes of generated references
             (``acelib``, ``neutrons_per_cycle``, ``active_cycles``...).
         serpent_executable: Serpent2 executable of :meth:`run_serpent`;
